@@ -33,8 +33,17 @@ except ModuleNotFoundError as error:
 
 
 TEMPLATE_DIR = pathlib.Path(__file__).resolve().parent / "templates" / "cpp" / "naoidl"
+RUST_TEMPLATE_DIR = pathlib.Path(__file__).resolve().parent / "templates" / "rust" / "naoidl"
 TEMPLATE_ENVIRONMENT = Environment(
     loader=FileSystemLoader(str(TEMPLATE_DIR)),
+    undefined=StrictUndefined,
+    autoescape=False,
+    keep_trailing_newline=True,
+    trim_blocks=True,
+    lstrip_blocks=True,
+)
+RUST_TEMPLATE_ENVIRONMENT = Environment(
+    loader=FileSystemLoader(str(RUST_TEMPLATE_DIR)),
     undefined=StrictUndefined,
     autoescape=False,
     keep_trailing_newline=True,
@@ -45,6 +54,11 @@ TEMPLATE_ENVIRONMENT = Environment(
 
 def render_template(template_name: str, **context: Any) -> str:
     rendered = TEMPLATE_ENVIRONMENT.get_template(template_name).render(**context)
+    return re.sub(r"\n{3,}", "\n\n", rendered)
+
+
+def render_rust_template(template_name: str, **context: Any) -> str:
+    rendered = RUST_TEMPLATE_ENVIRONMENT.get_template(template_name).render(**context)
     return re.sub(r"\n{3,}", "\n\n", rendered)
 
 
@@ -588,7 +602,7 @@ def resource_bound(type_: dict[str, Any], named_structs: dict[str, dict[str, Any
     if kind in ("array", "vector"):
         return int(type_["bound"]) * resource_bound(type_["element"], named_structs, stack)
     struct_ = named_structs.get(kind)
-    if struct_ is None:
+    if struct_ is None or "fields" not in struct_:
         return 0
     if kind in stack:
         raise IdlError(f"recursive resource-bearing struct {kind}")
@@ -617,13 +631,28 @@ def is_dynamic(type_: dict[str, Any], named_sizes: dict[str, int | None] | None 
     return type_size(type_, named_sizes) is None
 
 
+def named_type_sizes(manifest: dict[str, Any]) -> dict[str, int | None]:
+    sizes: dict[str, int | None] = {item["name"]: 4 for item in manifest["enums"]}
+    sizes.update({item["name"]: None for item in manifest["structs"]})
+    changed = True
+    while changed:
+        changed = False
+        for struct_ in manifest["structs"]:
+            field_sizes = [type_size(field_["type"], sizes) for field_ in struct_["fields"]]
+            size = None if any(field_size is None for field_size in field_sizes) else sum(field_sizes)
+            if sizes[struct_["name"]] != size:
+                sizes[struct_["name"]] = size
+                changed = True
+    return sizes
+
+
 def layout_fields(fields: list[dict[str, Any]], named_sizes: dict[str, int | None] | None = None) -> list[dict[str, Any]]:
     offset = 0
     result = []
     for field_ in sorted(fields, key=lambda item: item["id"]):
         size = type_size(field_["type"], named_sizes)
         result.append({"id": field_["id"], "name": field_["name"], "offset": offset, "size": size})
-        offset += size if size is not None else 16  # canonical offset/count descriptor
+        offset += size if size is not None else 8  # canonical offset/count descriptor
     return result
 
 
@@ -723,7 +752,9 @@ def message_context(protocol: str, method: dict[str, Any], direction: str,
     if any(field_ not in inline_dynamic for field_ in fields[first_inline:]):
         raise IdlError(f"{message_name}: inline dynamic fields must be trailing")
 
-    header_size = sum(type_size(field_["type"], named_sizes) or 16 for field_ in fields if field_ not in inline_dynamic)
+    # A descriptor is two little-endian u32 values (offset and count). Keep
+    # the header size equal to the bytes written by the generated encoder.
+    header_size = sum(type_size(field_["type"], named_sizes) or 8 for field_ in fields if field_ not in inline_dynamic)
     descriptor_index = {id(field_): index for index, field_ in enumerate(descriptor_dynamic)}
     dynamic_index = {id(field_): index for index, field_ in enumerate(dynamic)}
     for field_ in fields:
@@ -739,7 +770,7 @@ def message_context(protocol: str, method: dict[str, Any], direction: str,
         field_["count_is_remainder"] = field_["is_inline"] and field_["length_field"] is None
         field_["element_size"] = type_size(field_["type"].get("element"), named_sizes) if field_["type"]["kind"] == "vector" else None
         if field_["element_size"] is None and field_["type"]["kind"] == "vector":
-            field_["element_size"] = 0
+            raise IdlError(f"{message_name}: vector elements must have a fixed canonical size")
     return {
         "name": message_name,
         "protocol": protocol,
@@ -769,10 +800,7 @@ def header_context(manifest: dict[str, Any]) -> dict[str, Any]:
     if scope == 0:
         scope = int(hashlib.sha256(manifest["uuid"].encode()).hexdigest()[:16], 16) or 1
 
-    named_sizes: dict[str, int | None] = {item["name"]: 4 for item in manifest["enums"]}
-    for struct_ in manifest["structs"]:
-        named_sizes[struct_["name"]] = None if any(is_dynamic(field_["type"], named_sizes) for field_ in struct_["fields"]) else sum(
-            type_size(field_["type"], named_sizes) or 0 for field_ in struct_["fields"])
+    named_sizes = named_type_sizes(manifest)
     structs = [struct_context(struct_, named_sizes) for struct_ in manifest["structs"]]
     declarations = [
         {
@@ -845,6 +873,45 @@ def header_context(manifest: dict[str, Any]) -> dict[str, Any]:
         "oneway_bitmap": oneway_bitmap,
         "method_rights": method_rights,
         "protocol_rights": " | ".join(sorted(protocol_rights)),
+    }
+
+
+RUST_PROTOCOL_RIGHTS = {
+    "terminal_read": 1 << 8,
+    "terminal_write": 1 << 9,
+    "terminal_control": 1 << 10,
+    "terminal_watch": 1 << 11,
+    "terminal_admin": 1 << 12,
+}
+
+
+def rust_protocol_descriptor_context(manifest: dict[str, Any]) -> dict[str, Any]:
+    header = header_context(manifest)
+    method_rights = [0] * NAOIDL_MAX_METHOD_ID
+    protocol_rights = 1 << 0
+    for method in manifest["methods"]:
+        configured_rights = method.get("annotations", {}).get("rights", [])
+        if isinstance(configured_rights, str):
+            configured_rights = [configured_rights]
+        method_rights[method["id"] - 1] = 1 << 0
+        for right in configured_rights:
+            try:
+                value = RUST_PROTOCOL_RIGHTS[right]
+            except KeyError as error:
+                raise IdlError(f"method {method['name']}: unknown method right {error.args[0]}") from error
+            method_rights[method["id"] - 1] |= value
+            protocol_rights |= value
+    return {
+        "protocol_flags": header["protocol_flags"],
+        "protocol_features": header["features"],
+        "max_method": header["max_method"],
+        "max_request": header["max_request"],
+        "max_response": header["max_response"],
+        "max_resources": header["max_resources"],
+        "method_bitmap": header["method_bitmap"],
+        "oneway_bitmap": header["oneway_bitmap"],
+        "method_rights": method_rights,
+        "protocol_rights": protocol_rights,
     }
 
 
@@ -934,17 +1001,184 @@ def generate_server_binding(manifest: dict[str, Any]) -> str:
         methods=binding_methods(manifest),
     )
 
+
+RUST_KEYWORDS = {
+    "as", "break", "const", "continue", "crate", "else", "enum", "extern", "false", "fn", "for", "if",
+    "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self",
+    "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while", "async", "await",
+    "dyn", "abstract", "become", "box", "do", "final", "macro", "override", "priv", "typeof", "unsized", "virtual",
+    "yield",
+}
+
+
+def rust_ident(value: str) -> str:
+    name = re.sub(r"[^A-Za-z0-9_]", "_", value)
+    if name in RUST_KEYWORDS:
+        return f"r#{name}"
+    return name
+
+
+def rust_module_name(protocol: str) -> str:
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", protocol).lower()
+
+
+def rust_disposition_scope(scope: str | None) -> int:
+    return {
+        "stream": 1,
+        "file": 2,
+        "directory": 3,
+        "tty_control": 4,
+        "pty_admin": 5,
+        "test_echo": 100,
+        "memory_object": 7,
+        "shared_ring": 8,
+        "service_directory": 10,
+        "terminal_manager": 5,
+        "terminal_master": 6,
+        "terminal_slave": 11,
+        "terminal_job_control": 12,
+        "terminal_driver_control": 13,
+        "terminal_driver_factory": 14,
+        "input_event_source": 15,
+    }.get(scope, 0)
+
+
+def rust_disposition_rights(rights: list[str]) -> str:
+    values = {
+        "duplicate": "sys::RIGHT_DUPLICATE",
+        "transfer": "sys::RIGHT_TRANSFER",
+        "wait": "sys::RIGHT_WAIT",
+        "inspect": "sys::RIGHT_INSPECT",
+    }
+    known = [values[item] for item in rights if item in values]
+    return " | ".join(known) if known else "0"
+
+
+def rust_resource_binding(kind: str) -> str:
+    return {
+        "handle": "sys::BINDING_NONE",
+        "client_end": "sys::BINDING_CLIENT_END",
+        "server_end": "sys::BINDING_SERVER_END",
+    }[kind]
+
+
+def rust_type(type_: dict[str, Any], named_structs: dict[str, dict[str, Any]], lifetime: str = "'a") -> str:
+    kind = type_["kind"]
+    if kind == "bytes":
+        return f"&{lifetime} [u8]"
+    if kind == "string":
+        return f"&{lifetime} str"
+    if kind == "vector":
+        element = rust_type(type_["element"], named_structs, "_")
+        return f"alloc::vec::Vec<{element}>"
+    if kind == "array":
+        element = rust_type(type_["element"], named_structs, "_")
+        bound = type_["bound"]
+        return f"[{element}; {bound}]"
+    if kind in RESOURCE_KINDS:
+        return "ResourceSlot"
+    if kind in PRIMITIVE_SIZES:
+        return kind
+    if kind in named_structs:
+        return f"{rust_ident(kind)}"
+    raise IdlError(f"Rust backend does not know type {kind}")
+
+
+def rust_message_context(message: dict[str, Any], named_structs: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    name = rust_ident(message["name"])
+    dynamic = message["dynamic_fields"]
+    result = dict(message)
+    result["name"] = name
+    result["fields"] = sorted(message["fields"], key=lambda item: item["id"])
+    result["dynamic_fields"] = dynamic
+    result["lifetime"] = "'a" if any(field_["type"]["kind"] in {"bytes", "string"} for field_ in dynamic) else ""
+    result["has_resources"] = any(resource_bound(field_["type"], named_structs) for field_ in result["fields"])
+    result["resource_count"] = sum(resource_bound(field_["type"], named_structs) for field_ in result["fields"])
+    result["derives"] = "Clone, Debug" if any(field_["type"]["kind"] == "vector" for field_ in result["fields"]) else "Clone, Copy, Debug"
+    return result
+
+
+def rust_binding_context(manifest: dict[str, Any]) -> dict[str, Any]:
+    named_structs = {item["name"]: item for item in manifest["structs"]}
+    named_structs.update({item["name"]: item for item in manifest["enums"]})
+    named_sizes = named_type_sizes(manifest)
+    scope = int(manifest["annotations"].get("scope", 0))
+    if scope == 0:
+        scope = int(hashlib.sha256(manifest["uuid"].encode()).hexdigest()[:16], 16) or 1
+    methods = []
+    for method in manifest["methods"]:
+        request = rust_message_context(message_context(manifest["protocol"], method, "request", named_sizes), named_structs)
+        response = rust_message_context(message_context(manifest["protocol"], method, "response", named_sizes), named_structs)
+        methods.append({
+            "name": rust_ident(method["name"]),
+            "macro_name": macro_name(method["name"]),
+            "id": method["id"],
+            "oneway": bool(method.get("annotations", {}).get("oneway_best_effort", False) or method.get("annotations", {}).get("oneway", False)),
+            "request": request,
+            "response": response,
+            "request_resources": sum(resource_bound(field_["type"], named_structs) for field_ in method["request"]),
+            "response_resources": sum(resource_bound(field_["type"], named_structs) for field_ in method["response"]),
+        })
+    for enum_ in manifest["enums"]:
+        if not enum_["values"]:
+            raise IdlError(f"Rust backend cannot generate empty enum {enum_['name']}")
+    return {
+        "manifest": manifest,
+        "protocol": rust_ident(manifest["protocol"]),
+        "protocol_uuid": list(bytes.fromhex(manifest["uuid"].replace("-", ""))),
+        "scope": scope,
+        **rust_protocol_descriptor_context(manifest),
+        "methods": methods,
+        "enums": manifest["enums"],
+        "structs": manifest["structs"],
+        "named_structs": named_structs,
+        "named_sizes": named_sizes,
+        "primitive_kinds": PRIMITIVE_SIZES,
+        "resource_kinds": RESOURCE_KINDS,
+        "rust_ident": rust_ident,
+        "rust_type": rust_type,
+        "rust_disposition_scope": rust_disposition_scope,
+        "rust_disposition_rights": rust_disposition_rights,
+        "rust_resource_binding": rust_resource_binding,
+        "type_has_resources": lambda type_: type_has_resources(type_, named_structs),
+        "has_alloc": any(
+            field_["type"]["kind"] == "vector"
+            for method in methods
+            for message in (method["request"], method["response"])
+            for field_ in message["fields"]
+        ),
+    }
+
+
+def generate_rust_binding(manifest: dict[str, Any]) -> str:
+    return render_rust_template("binding.rs.htt", **rust_binding_context(manifest))
+
+
+def rust_index_context(sources: Iterable[pathlib.Path]) -> dict[str, Any]:
+    modules = []
+    seen: set[str] = set()
+    for source in sorted(sources):
+        manifest = manifest_for(source)
+        module = rust_module_name(manifest["protocol"])
+        if module in seen:
+            raise IdlError(f"duplicate Rust module name: {module}")
+        seen.add(module)
+        modules.append({
+            "name": module,
+            "file_name": pathlib.Path(f"{module}.rs").name,
+            "has_alloc": rust_binding_context(manifest)["has_alloc"],
+        })
+    return {"modules": modules}
+
+
+def generate_rust_index(sources: Iterable[pathlib.Path]) -> str:
+    return render_rust_template("index.rs.htt", **rust_index_context(sources))
+
 def manifest_for(path: pathlib.Path) -> dict[str, Any]:
     protocol = parse_file(path)
     manifest = protocol.manifest(path.name)
-    named_sizes: dict[str, int | None] = {}
-    for enum_ in manifest["enums"]:
-        named_sizes[enum_["name"]] = 4
+    named_sizes = named_type_sizes(manifest)
     for struct_ in manifest["structs"]:
-        named_sizes[struct_["name"]] = None
-    for struct_ in manifest["structs"]:
-        named_sizes[struct_["name"]] = None if any(is_dynamic(field_["type"], named_sizes) for field_ in struct_["fields"]) else sum(
-            type_size(field_["type"], named_sizes) or 0 for field_ in struct_["fields"])
         struct_["layout"] = layout_fields(struct_["fields"], named_sizes)
     for method in manifest["methods"]:
         method["request_layout"] = layout_fields(method["request"], named_sizes)
@@ -1111,6 +1345,23 @@ def command_generate(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_generate_rust(args: argparse.Namespace) -> int:
+    manifest = manifest_for(pathlib.Path(args.input))
+    output = pathlib.Path(args.output)
+    output.mkdir(parents=True, exist_ok=True)
+    write_json(output / f"{manifest['protocol']}.abi.json", manifest)
+    module_name = rust_module_name(manifest["protocol"])
+    (output / f"{module_name}.rs").write_text(generate_rust_binding(manifest), encoding="utf-8")
+    return 0
+
+
+def command_generate_rust_index(args: argparse.Namespace) -> int:
+    output = pathlib.Path(args.output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(generate_rust_index([pathlib.Path(path) for path in args.inputs]), encoding="utf-8")
+    return 0
+
+
 def command_generate_index(args: argparse.Namespace) -> int:
     source_dir = pathlib.Path(args.input)
     manifests = [manifest_for(path) for path in sorted(source_dir.glob("*.naidl"))]
@@ -1210,6 +1461,14 @@ def main() -> int:
     generate.add_argument("input")
     generate.add_argument("output")
     generate.set_defaults(function=command_generate)
+    generate_rust = subparsers.add_parser("generate-rust")
+    generate_rust.add_argument("input")
+    generate_rust.add_argument("output")
+    generate_rust.set_defaults(function=command_generate_rust)
+    generate_rust_index = subparsers.add_parser("generate-rust-index")
+    generate_rust_index.add_argument("output")
+    generate_rust_index.add_argument("inputs", nargs="+")
+    generate_rust_index.set_defaults(function=command_generate_rust_index)
     generate_index = subparsers.add_parser("generate-index")
     generate_index.add_argument("input")
     generate_index.add_argument("output")
