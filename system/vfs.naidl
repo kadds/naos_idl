@@ -1,0 +1,56 @@
+library naos.system;
+
+// Vfs.prepare_mount.flags: v1 accepts zero and READ_ONLY only; POSIX EROFS
+// is produced at the file layer (VFS_BLOCK_DEVICE_ADR.md §6.2).
+bits VfsPrepareMountFlag @uapi_name("VFS_PREPARE_MOUNT_FLAG") {
+    READ_ONLY @id(1);
+};
+
+// Wire shape frozen by doc/VFS_BLOCK_DEVICE_ADR.md §6.2.
+struct MountInfo {
+    u64 mount_id @id(1);               // opaque within this Vfs instance
+    u64 namespace_generation @id(2);
+    u64 flags @id(3);                  // effective prepare_mount flags; v1 only READ_ONLY
+    u64 backend_generation @id(4);     // worker backend instance version; diagnostics only
+    u64 device_id @id(5);              // stable pseudo st_dev assigned at commit
+};
+
+// Revision 2 removes the pre-issued NamespaceBinding from prepare_mount;
+// r7 workers submit their root NodeKey at commit and receive a binding only
+// after publication.
+protocol Vfs @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1021") @revision(2) @features(0) @scope(16) @uapi_name("VFS") @scope_name("VFS") {
+    method get_root @id(1) @rights(vfs_lookup) @concurrent -> {
+        client_end<directory, transfer, move> root @id(1);
+    };
+    // Serial by default: a topology change is a global critical section;
+    // EBUSY between in-flight reservations falls out of the serial
+    // dispatcher.  v1 flags accept zero and READ_ONLY only; unknown bits
+    // fail with EINVAL, defined-but-unsupported bits with EOPNOTSUPP.
+    method prepare_mount @id(2) @rights(vfs_mount) @max_bytes(65536)
+            @errors(EINVAL, EOPNOTSUPP, EBUSY, ENOENT, ELOOP, ENOTDIR, EIO) {
+        u64 target_size @id(1);
+        bytes<4095> target @id(2) @inline @length_field("target_size");
+        u64 flags @id(3);
+    } -> {
+        // r7: prepare only returns worker control and a MountTicket.  The
+        // initial NamespaceBinding is deliberately withheld until the worker
+        // commits its root NodeKey through MountControl.bind_node.
+        reserved @id(1);
+        server_end<mount_control, transfer, move> control @id(2);
+        client_end<mount_ticket, transfer, move> ticket @id(3);
+    };
+    method unmount @id(3) @rights(vfs_mount) @max_bytes(65536) @concurrent
+            @errors(EINVAL, EBUSY, ENOENT, ELOOP, ENOTDIR, EIO) {
+        u64 target_size @id(1);
+        bytes<4095> target @id(2) @inline @length_field("target_size");
+        u64 flags @id(3);
+    } ->;
+    method sync @id(4) @rights(vfs_mount) @concurrent @errors(EINVAL, ENOENT, EIO) {
+        u64 mount_id @id(1);
+    } ->;
+    method get_mount_info @id(5) @rights(vfs_inspect) @concurrent @errors(EINVAL, ENOENT) {
+        u64 mount_id @id(1);
+    } -> {
+        MountInfo value @id(1);
+    };
+};

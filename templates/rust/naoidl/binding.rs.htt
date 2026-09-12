@@ -2,11 +2,19 @@
 {% if has_alloc %}// naos-idl: requires-alloc
 {% endif %}
 
+use crate::{CodecError, Decoder, Encoder, ResourceSlot, MAX_RESOURCES, validate_transport_resource_slot};
+#[cfg(feature = "naos")]
 use crate::{
-    validate_received_resource, validate_resource_slot, CallError, CodecError, Decoder, Encoder,
-    Invocation, OwnedHandle, ProtocolClientEndpoint, ProtocolServerEndpoint, ReceivedResources,
-    RawHandleGuard, ResourceSlot, ResourceTable, MAX_RESOURCES,
+    reject_request, reject_protocol_violation, reject_unsupported, validate_received_resource,
+    validate_resource_slot, CallError, DispatchOutcome, FailInvocation, IncomingRequest,
+    Invocation, MethodReply, OwnedHandle, ProtocolClientEndpoint, ProtocolServerEndpoint,
+    ReceivedResources, RawHandleGuard, ReplySink, ResourceTable,
 };
+#[cfg(feature = "naos")]
+use crate::server::serve_requests;
+#[allow(unused_imports)]
+use crate::transport::RpcResponse;
+#[cfg(feature = "naos")]
 use naos_sys as sys;
 
 pub const PROTOCOL_UUID: [u8; 16] = [
@@ -20,7 +28,19 @@ pub const PROTOCOL_RIGHTS: u64 = {{ protocol_rights }};
 {% for method in methods %}
 pub const METHOD_{{ method.macro_name }}: u64 = {{ method.id }};
 {% endfor %}
+{% for method in methods %}
+{% if method.errors %}
+{% for error in method.errors %}pub const {{ method.macro_name }}_ERROR_{{ error }}: i64 = -{{ errno_value(error) }};
+{% endfor %}pub fn {{ method.name }}_error_name(protocol_error: i64) -> Option<&'static str> {
+    match protocol_error {
+{% for error in method.errors %}        -{{ errno_value(error) }} => Some("{{ error }}"),
+{% endfor %}        _ => None,
+    }
+}
+{% endif %}
+{% endfor %}
 
+#[cfg(feature = "naos")]
 pub fn protocol_descriptor() -> sys::ProtocolDescriptor {
     let mut descriptor = sys::ProtocolDescriptor {
         struct_size: core::mem::size_of::<sys::ProtocolDescriptor>() as u32,
@@ -48,12 +68,13 @@ pub fn protocol_descriptor() -> sys::ProtocolDescriptor {
     descriptor
 }
 
+#[cfg(feature = "naos")]
 pub fn create_endpoints(
     options: Option<&sys::ProtocolEndpointOptions>,
 ) -> Result<(ProtocolClientEndpoint, ProtocolServerEndpoint), CallError> {
     let descriptor = protocol_descriptor();
     let mut raw_descriptor = sys::HANDLE_INVALID;
-    let status = unsafe { sys::_na_protocol_descriptor_create(&descriptor, &mut raw_descriptor) };
+    let status = unsafe { (crate::kernel_ops::ops().protocol_descriptor_create)(&descriptor, &mut raw_descriptor) };
     if status != sys::STATUS_OK {
         return Err(CallError::Status(status));
     }
@@ -65,7 +86,7 @@ pub fn create_endpoints(
     let mut raw_client = sys::HANDLE_INVALID;
     let mut raw_server = sys::HANDLE_INVALID;
     let status = unsafe {
-        sys::_na_protocol_endpoint_create(
+        (crate::kernel_ops::ops().protocol_endpoint_create)(
             descriptor.get(),
             options,
             &mut raw_client,
@@ -77,10 +98,10 @@ pub fn create_endpoints(
     }
     if raw_client == sys::HANDLE_INVALID || raw_server == sys::HANDLE_INVALID {
         if raw_client != sys::HANDLE_INVALID {
-            let _ = unsafe { sys::_na_handle_close(raw_client) };
+            let _ = unsafe { (crate::kernel_ops::ops().handle_close)(raw_client) };
         }
         if raw_server != sys::HANDLE_INVALID {
-            let _ = unsafe { sys::_na_handle_close(raw_server) };
+            let _ = unsafe { (crate::kernel_ops::ops().handle_close)(raw_server) };
         }
         return Err(CallError::InvalidHandle);
     }
@@ -90,53 +111,163 @@ pub fn create_endpoints(
     ))
 }
 
-{% macro encode_value(type_, expression, indent, encoder="encoder") -%}
+/// Protocol client interface generated from this protocol's schema.
+///
+/// This is the typed protocol boundary.  It is deliberately independent of
+/// Linux, NaOS handles, and any filesystem/block business interface.
+#[allow(async_fn_in_trait)]
+pub trait {{ protocol }}Client {
+    type Error;
+    type Response: crate::transport::RpcResponse;
+
+{% for method in methods %}
+{% if not method.oneway %}
+    async fn {{ method.name }}<'a>(
+        &'a self,
+        value: &'a {{ method.request.name }}{{ "<'a>" if method.request.lifetime else "" }},
+        wire: &'a mut [u8],
+        resources: &'a [crate::transport::ResourceDescriptor],
+        bulk: &'a [crate::transport::BulkBuffer],
+        request_id: u64,
+    ) -> Result<Self::Response, crate::transport::TransportCallError<Self::Error>>;
+{% endif %}
+{% endfor %}
+}
+
+/// Transport-generic client generated from this protocol's schema.
+///
+/// The client owns no platform endpoint type and performs no allocation.  A
+/// caller supplies the wire scratch space and neutral resource/bulk
+/// descriptors; the selected `RpcTransport` supplies the actual endpoint and
+/// asynchronous runtime.
+#[derive(Clone)]
+pub struct Client<T>
+where
+    T: crate::transport::RpcTransport,
+{
+    transport: T,
+    endpoint: T::Endpoint,
+}
+
+impl<T> Client<T>
+where
+    T: crate::transport::RpcTransport,
+{
+    pub fn new(transport: T, endpoint: T::Endpoint) -> Self {
+        Self { transport, endpoint }
+    }
+
+    pub fn transport(&self) -> &T {
+        &self.transport
+    }
+
+    pub fn endpoint(&self) -> &T::Endpoint {
+        &self.endpoint
+    }
+{% for method in methods %}
+{% if not method.oneway %}
+
+    pub async fn {{ method.name }}<'a>(
+        &'a self,
+        value: &'a {{ method.request.name }}{{ "<'a>" if method.request.lifetime else "" }},
+        wire: &'a mut [u8],
+        resources: &'a [crate::transport::ResourceDescriptor],
+        bulk: &'a [crate::transport::BulkBuffer],
+        request_id: u64,
+    ) -> Result<T::Response, crate::transport::TransportCallError<T::Error>> {
+        invoke_{{ method.name }}_transport(
+            &self.transport,
+            &self.endpoint,
+            value,
+            wire,
+            resources,
+            bulk,
+            request_id,
+        )
+        .await
+    }
+{% endif %}
+{% endfor %}
+}
+
+impl<T> {{ protocol }}Client for Client<T>
+where
+    T: crate::transport::RpcTransport,
+{
+    type Error = T::Error;
+    type Response = T::Response;
+{% for method in methods %}
+{% if not method.oneway %}
+    async fn {{ method.name }}<'a>(
+        &'a self,
+        value: &'a {{ method.request.name }}{{ "<'a>" if method.request.lifetime else "" }},
+        wire: &'a mut [u8],
+        resources: &'a [crate::transport::ResourceDescriptor],
+        bulk: &'a [crate::transport::BulkBuffer],
+        request_id: u64,
+    ) -> Result<Self::Response, crate::transport::TransportCallError<Self::Error>> {
+        invoke_{{ method.name }}_transport(
+            &self.transport,
+            &self.endpoint,
+            value,
+            wire,
+            resources,
+            bulk,
+            request_id,
+        )
+        .await
+    }
+{% endif %}
+{% endfor %}
+}
+
+{% macro encode_value(type_, expression, indent, __encoder="__encoder") -%}
 {% if type_.kind in primitive_kinds %}
-{{ indent }}{{ encoder }}.put_{{ type_.kind }}({{ expression }})?;
+{{ indent }}{{ __encoder }}.put_{{ type_.kind }}({{ expression }})?;
 {% elif type_.kind in resource_kinds %}
-{{ indent }}{{ encoder }}.put_u32(({{ expression }}).index())?;
+{{ indent }}{{ __encoder }}.put_u32(({{ expression }}).index())?;
 {% elif type_.kind in named_structs and "values" in named_structs[type_.kind] %}
-{{ indent }}{{ encoder }}.put_u32({{ expression }} as u32)?;
+{{ indent }}{{ __encoder }}.put_u32({{ expression }} as u32)?;
 {% elif type_.kind == "array" %}
-{{ indent }}for item in ({{ expression }}).iter() {
-{{ encode_value(type_.element, "*item", indent ~ "    ", encoder) }}{{ indent }}}
+{{ indent }}for __item in ({{ expression }}).iter() {
+{{ encode_value(type_.element, "*__item", indent ~ "    ", __encoder) }}{{ indent }}}
 {% elif type_.kind in named_structs %}
-{{ indent }}{{ expression }}.encode(&mut {{ encoder }})?;
+{{ indent }}{{ expression }}.encode(&mut {{ __encoder }})?;
 {% else %}
 {{ indent }}return Err(CodecError::InvalidMessage);
 {% endif %}
 {%- endmacro %}
 
-{% macro decode_into(type_, expression, indent, decoder="decoder") -%}
+{% macro decode_into(type_, expression, indent, __decoder="__decoder") -%}
 {% if type_.kind in primitive_kinds %}
-{{ indent }}{{ expression }} = {{ decoder }}.get_{{ type_.kind }}()?;
+{{ indent }}{{ expression }} = {{ __decoder }}.get_{{ type_.kind }}()?;
 {% elif type_.kind in resource_kinds %}
-{{ indent }}{{ expression }} = ResourceSlot::new({{ decoder }}.get_u32()?).ok_or(CodecError::InvalidResource)?;
+{{ indent }}{{ expression }} = ResourceSlot::new({{ __decoder }}.get_u32()?).ok_or(CodecError::InvalidResource)?;
 {% elif type_.kind in named_structs and "values" in named_structs[type_.kind] %}
-{{ indent }}{{ expression }} = {{ rust_ident(type_.kind) }}::decode(&mut {{ decoder }})?;
+{{ indent }}{{ expression }} = {{ rust_ident(type_.kind) }}::decode(&mut {{ __decoder }})?;
 {% elif type_.kind == "array" %}
-{{ indent }}for item in ({{ expression }}).iter_mut() {
-{{ decode_into(type_.element, "*item", indent ~ "    ", decoder) }}{{ indent }}}
+{{ indent }}for __item in ({{ expression }}).iter_mut() {
+{{ decode_into(type_.element, "*__item", indent ~ "    ", __decoder) }}{{ indent }}}
 {% elif type_.kind in named_structs %}
-{{ indent }}{{ expression }} = {{ rust_ident(type_.kind) }}::decode(&mut {{ decoder }})?;
+{{ indent }}{{ expression }} = {{ rust_ident(type_.kind) }}::decode(&mut {{ __decoder }})?;
 {% else %}
 {{ indent }}return Err(CodecError::InvalidMessage);
 {% endif %}
 {%- endmacro %}
 
-{% macro decode_value(type_, name, indent, decoder="decoder") -%}
+{% macro decode_value(type_, name, indent, __decoder="__decoder") -%}
 {% if type_.kind in primitive_kinds %}
-{{ indent }}let mut {{ name }} = {{ decoder }}.get_{{ type_.kind }}()?;
+{{ indent }}let mut {{ name }} = {{ __decoder }}.get_{{ type_.kind }}()?;
 {% elif type_.kind in resource_kinds %}
-{{ indent }}let mut {{ name }} = ResourceSlot::new({{ decoder }}.get_u32()?).ok_or(CodecError::InvalidResource)?;
+{{ indent }}let mut {{ name }} = ResourceSlot::new({{ __decoder }}.get_u32()?).ok_or(CodecError::InvalidResource)?;
 {% elif type_.kind in named_structs and "values" in named_structs[type_.kind] %}
-{{ indent }}let {{ name }} = {{ rust_ident(type_.kind) }}::decode(&mut {{ decoder }})?;
+{{ indent }}let {{ name }} = {{ rust_ident(type_.kind) }}::decode(&mut {{ __decoder }})?;
 {% elif type_.kind == "array" %}
 {{ indent }}let mut {{ name }} = [<{{ rust_type(type_.element, named_structs, "_") }} as Default>::default(); {{ type_.bound }}];
-{{ indent }}for item in {{ name }}.iter_mut() {
-{{ decode_into(type_.element, "*item", indent ~ "    ", decoder) }}{{ indent }}}
+{{ indent }}for __item in {{ name }}.iter_mut() {
+{{ decode_into(type_.element, "*__item", indent ~ "    ", __decoder) }}{{ indent }}}
 {% elif type_.kind in named_structs %}
-{{ indent }}let {{ name }} = {{ rust_ident(type_.kind) }}::decode(&mut {{ decoder }})?;
+{{ indent }}let {{ name }} = {{ rust_ident(type_.kind) }}::decode(&mut {{ __decoder }})?;
 {% else %}
 {{ indent }}return Err(CodecError::InvalidMessage);
 {% endif %}
@@ -146,8 +277,8 @@ pub fn create_endpoints(
 {% if type_.kind in resource_kinds %}
 {{ indent }}validate_resource_slot(resources, {{ expression }}, {{ "sys::RESOURCE_DUPLICATE" if type_.ownership == "duplicate" else "sys::RESOURCE_MOVE" }}, {{ rust_disposition_rights(type_.rights or []) }}, {{ rust_disposition_scope(type_.scope) }}, &mut seen, &mut used)?;
 {% elif type_.kind in ["array", "vector"] and type_has_resources(type_.element) %}
-{{ indent }}for item in ({{ expression }}).iter() {
-{{ resource_checks(type_.element, "*item", indent ~ "    ") }}{{ indent }}}
+{{ indent }}for __item in ({{ expression }}).iter() {
+{{ resource_checks(type_.element, "*__item", indent ~ "    ") }}{{ indent }}}
 {% elif type_.kind in named_structs and "fields" in named_structs[type_.kind] and type_has_resources(type_) %}
 {% for field_ in named_structs[type_.kind].fields|sort(attribute="id") %}{{ resource_checks(field_.type, expression ~ "." ~ rust_ident(field_.name), indent) }}{% endfor %}
 {% endif %}
@@ -155,16 +286,28 @@ pub fn create_endpoints(
 
 {% macro received_checks(type_, expression, indent) -%}
 {% if type_.kind in resource_kinds %}
-{{ indent }}validate_received_resource(resources, {{ expression }}, {{ rust_resource_binding(type_.kind) }}, {{ rust_disposition_scope(type_.scope) }}, {{ rust_disposition_rights(type_.rights or []) }})?;
+{{ indent }}validate_received_resource(resources, {{ expression }}, {{ rust_resource_binding(type_.kind) }}, {{ rust_disposition_scope(type_.scope) }}, {{ rust_disposition_rights(type_.rights or []) }}, {{ rust_protocol_rights(type_.rights or []) }})?;
 {% elif type_.kind in ["array", "vector"] and type_has_resources(type_.element) %}
-{{ indent }}for item in ({{ expression }}).iter() {
-{{ received_checks(type_.element, "*item", indent ~ "    ") }}{{ indent }}}
+{{ indent }}for __item in ({{ expression }}).iter() {
+{{ received_checks(type_.element, "*__item", indent ~ "    ") }}{{ indent }}}
 {% elif type_.kind in named_structs and "fields" in named_structs[type_.kind] and type_has_resources(type_) %}
 {% for field_ in named_structs[type_.kind].fields|sort(attribute="id") %}{{ received_checks(field_.type, expression ~ "." ~ rust_ident(field_.name), indent) }}{% endfor %}
 {% endif %}
 {%- endmacro %}
 
+{% macro transport_checks(type_, expression, indent) -%}
+{% if type_.kind in resource_kinds %}
+{{ indent }}validate_transport_resource_slot(resources, {{ expression }}, {{ rust_transport_binding(type_.kind) }}, {{ rust_disposition_scope(type_.scope) }}, {{ rust_transport_rights(type_.rights or []) }}, &mut seen, &mut used)?;
+{% elif type_.kind in ["array", "vector"] and type_has_resources(type_.element) %}
+{{ indent }}for __item in ({{ expression }}).iter() {
+{{ transport_checks(type_.element, "*__item", indent ~ "    ") }}{{ indent }}}
+{% elif type_.kind in named_structs and "fields" in named_structs[type_.kind] and type_has_resources(type_) %}
+{% for field_ in named_structs[type_.kind].fields|sort(attribute="id") %}{{ transport_checks(field_.type, expression ~ "." ~ rust_ident(field_.name), indent) }}{% endfor %}
+{% endif %}
+{%- endmacro %}
+
 {% macro validators(message) %}
+#[cfg(feature = "naos")]
 pub fn validate_{{ message.name|lower }}_resources{{ "<'a>" if message.lifetime else "" }}(
     value: &{{ message.name }}{{ "<'a>" if message.lifetime else "" }},
     resources: &[sys::ResourceDisposition],
@@ -185,6 +328,7 @@ pub fn validate_{{ message.name|lower }}_resources{{ "<'a>" if message.lifetime 
     Ok(())
 }
 
+#[cfg(feature = "naos")]
 pub fn validate_{{ message.name|lower }}_received_resources{{ "<'a>" if message.lifetime else "" }}(
     value: &{{ message.name }}{{ "<'a>" if message.lifetime else "" }},
     resources: &ReceivedResources,
@@ -195,20 +339,37 @@ pub fn validate_{{ message.name|lower }}_received_resources{{ "<'a>" if message.
 {% if message.has_resources %}{% for field_ in message.fields %}{{ received_checks(field_.type, "value." ~ field_.cpp_name, "    ") }}{% endfor %}{% else %}    let _ = value;
 {% endif %}    Ok(())
 }
+
+pub fn validate_{{ message.name|lower }}_transport_resources{{ "<'a>" if message.lifetime else "" }}(
+    value: &{{ message.name }}{{ "<'a>" if message.lifetime else "" }},
+    resources: &[crate::transport::ResourceDescriptor],
+) -> Result<(), CodecError> {
+    if resources.len() != {{ message.resource_count }} {
+        return Err(CodecError::InvalidResource);
+    }
+{% if message.has_resources %}    let mut seen = [false; MAX_RESOURCES];
+    let mut used = 0usize;
+{% for field_ in message.fields %}{{ transport_checks(field_.type, "value." ~ field_.cpp_name, "    ") }}{% endfor %}    if used != resources.len() {
+        return Err(CodecError::InvalidResource);
+    }
+{% else %}    let _ = value;
+{% endif %}    Ok(())
+}
 {% endmacro %}
 
 {% for enum_ in enums %}
+{% if not enum_.get('uapi_name') %}
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum {{ rust_ident(enum_.name) }} {
 {% for value in enum_["values"] %}    {{ rust_ident(value.name) }} = {{ value.id }},
 {% endfor %}}
 impl {{ rust_ident(enum_.name) }} {
-    pub fn encode(self, encoder: &mut Encoder<'_>) -> Result<(), CodecError> {
-        encoder.put_u32(self as u32)
+    pub fn encode(self, __encoder: &mut Encoder<'_>) -> Result<(), CodecError> {
+        __encoder.put_u32(self as u32)
     }
-    pub fn decode(decoder: &mut Decoder<'_>) -> Result<Self, CodecError> {
-        match decoder.get_u32()? {
+    pub fn decode(__decoder: &mut Decoder<'_>) -> Result<Self, CodecError> {
+        match __decoder.get_u32()? {
 {% for value in enum_["values"] %}            {{ value.id }} => Ok(Self::{{ rust_ident(value.name) }}),
 {% endfor %}            _ => Err(CodecError::InvalidMessage),
         }
@@ -219,6 +380,7 @@ impl Default for {{ rust_ident(enum_.name) }} {
         Self::{{ rust_ident(enum_["values"][0].name) }}
     }
 }
+{% endif %}
 {% endfor %}
 
 {% for struct_ in structs %}
@@ -227,10 +389,10 @@ pub struct {{ rust_ident(struct_.name) }} {
 {% for field_ in struct_.fields|sort(attribute="id") %}    pub {{ rust_ident(field_.name) }}: {{ rust_type(field_.type, named_structs, "_") }},
 {% endfor %}}
 impl {{ rust_ident(struct_.name) }} {
-    pub fn encode(&self, encoder: &mut Encoder<'_>) -> Result<(), CodecError> {
+    pub fn encode(&self, __encoder: &mut Encoder<'_>) -> Result<(), CodecError> {
 {% for field_ in struct_.fields|sort(attribute="id") %}{{ encode_value(field_.type, "self." ~ rust_ident(field_.name), "        ") }}{% endfor %}        Ok(())
     }
-    pub fn decode(decoder: &mut Decoder<'_>) -> Result<Self, CodecError> {
+    pub fn decode(__decoder: &mut Decoder<'_>) -> Result<Self, CodecError> {
 {% for field_ in struct_.fields|sort(attribute="id") %}{{ decode_value(field_.type, rust_ident(field_.name), "        ") }}{% endfor %}        Ok(Self {
 {% for field_ in struct_.fields|sort(attribute="id") %}            {{ rust_ident(field_.name) }},
 {% endfor %}        })
@@ -248,77 +410,77 @@ pub const {{ message.name|upper }}_HEADER_BYTES: usize = {{ message.header_size 
 
 pub fn encode_{{ message.name|lower }}{{ "<'a>" if message.lifetime else "" }}(
     value: &{{ message.name }}{{ "<'a>" if message.lifetime else "" }},
-    buffer: &mut [u8],
+    __wire: &mut [u8],
 ) -> Result<usize, CodecError> {
 {% if not message.fields %}    let _ = value;
-{% endif %}    let mut dynamic_size = 0usize;
-{% for field_ in message.dynamic_fields %}{% if field_.type.kind in ["bytes", "string"] %}    dynamic_size = dynamic_size.checked_add(value.{{ field_.cpp_name }}.len()).ok_or(CodecError::Overflow)?;
+{% endif %}    let mut __dynamic_size = 0usize;
+{% for field_ in message.dynamic_fields %}{% if field_.type.kind in ["bytes", "string"] %}    __dynamic_size = __dynamic_size.checked_add(value.{{ field_.cpp_name }}.len()).ok_or(CodecError::Overflow)?;
 {% else %}    if value.{{ field_.cpp_name }}.len() > {{ field_.type.bound }} {
         return Err(CodecError::BoundExceeded);
     }
-    dynamic_size = dynamic_size.checked_add(value.{{ field_.cpp_name }}.len().checked_mul({{ field_.element_size }}).ok_or(CodecError::Overflow)?).ok_or(CodecError::Overflow)?;
+    __dynamic_size = __dynamic_size.checked_add(value.{{ field_.cpp_name }}.len().checked_mul({{ field_.element_size }}).ok_or(CodecError::Overflow)?).ok_or(CodecError::Overflow)?;
 {% endif %}{% if field_.length_field %}    if value.{{ field_.cpp_name }}.len() != value.{{ rust_ident(field_.length_field) }} as usize {
         return Err(CodecError::InvalidMessage);
     }
-{% endif %}{% endfor %}    let required = {{ message.name|upper }}_HEADER_BYTES.checked_add(dynamic_size).ok_or(CodecError::Overflow)?;
-    if required > buffer.len() {
+{% endif %}{% endfor %}    let __required = {{ message.name|upper }}_HEADER_BYTES.checked_add(__dynamic_size).ok_or(CodecError::Overflow)?;
+    if __required > __wire.len() {
         return Err(CodecError::Overflow);
     }
-    let mut encoder = Encoder::new(buffer);
-{% if message.descriptor_fields %}    let mut payload_cursor = {{ message.name|upper }}_HEADER_BYTES;
-{% endif %}{% for field_ in message.fields %}{% if field_.is_descriptor %}    encoder.put_u32(payload_cursor as u32)?;
-    encoder.put_u32(value.{{ field_.cpp_name }}.len() as u32)?;
-    payload_cursor = payload_cursor.checked_add({% if field_.type.kind == "vector" %}value.{{ field_.cpp_name }}.len().checked_mul({{ field_.element_size }}).ok_or(CodecError::Overflow)?{% else %}value.{{ field_.cpp_name }}.len(){% endif %}).ok_or(CodecError::Overflow)?;
-{% elif not field_.is_inline %}{{ encode_value(field_.type, "value." ~ field_.cpp_name, "    ") }}{% endif %}{% endfor %}{% for field_ in message.dynamic_fields %}{% if field_.type.kind == "bytes" %}    encoder.put_bounded_bytes(value.{{ field_.cpp_name }}, {{ field_.type.bound }})?;
-{% elif field_.type.kind == "string" %}    encoder.put_bounded_bytes(value.{{ field_.cpp_name }}.as_bytes(), {{ field_.type.bound }})?;
-{% elif field_.type.kind == "vector" %}    for item in value.{{ field_.cpp_name }}.iter() {
-{{ encode_value(field_.type.element, "*item", "        ") }}    }
-{% endif %}{% endfor %}    Ok(encoder.written())
+    let mut __encoder = Encoder::new(__wire);
+{% if message.descriptor_fields %}    let mut __payload_cursor = {{ message.name|upper }}_HEADER_BYTES;
+{% endif %}{% for field_ in message.fields %}{% if field_.is_descriptor %}    __encoder.put_u32(__payload_cursor as u32)?;
+    __encoder.put_u32(value.{{ field_.cpp_name }}.len() as u32)?;
+    __payload_cursor = __payload_cursor.checked_add({% if field_.type.kind == "vector" %}value.{{ field_.cpp_name }}.len().checked_mul({{ field_.element_size }}).ok_or(CodecError::Overflow)?{% else %}value.{{ field_.cpp_name }}.len(){% endif %}).ok_or(CodecError::Overflow)?;
+{% elif not field_.is_inline %}{{ encode_value(field_.type, "value." ~ field_.cpp_name, "    ") }}{% endif %}{% endfor %}{% for field_ in message.dynamic_fields %}{% if field_.type.kind == "bytes" %}    __encoder.put_bounded_bytes(value.{{ field_.cpp_name }}, {{ field_.type.bound }})?;
+{% elif field_.type.kind == "string" %}    __encoder.put_bounded_bytes(value.{{ field_.cpp_name }}.as_bytes(), {{ field_.type.bound }})?;
+{% elif field_.type.kind == "vector" %}    for __item in value.{{ field_.cpp_name }}.iter() {
+{{ encode_value(field_.type.element, "*__item", "        ") }}    }
+{% endif %}{% endfor %}    Ok(__encoder.written())
 }
 
 pub fn decode_{{ message.name|lower }}{{ "<'a>" if message.lifetime else "" }}(
-    buffer: {{ "&'a [u8]" if message.lifetime else "&[u8]" }},
+    __wire: {{ "&'a [u8]" if message.lifetime else "&[u8]" }},
 ) -> Result<{{ message.name }}{{ "<'a>" if message.lifetime else "" }}, CodecError> {
-    if buffer.len() < {{ message.name|upper }}_HEADER_BYTES {
+    if __wire.len() < {{ message.name|upper }}_HEADER_BYTES {
         return Err(CodecError::Truncated);
     }
-    let mut decoder = Decoder::new(buffer);
-{% for field_ in message.fields %}{% if field_.is_descriptor %}    let {{ field_.cpp_name }}_offset = decoder.get_u32()? as usize;
-    let {{ field_.cpp_name }}_count = decoder.get_u32()? as usize;
-{% elif not field_.is_inline %}{{ decode_value(field_.type, field_.cpp_name, "    ") }}{% endif %}{% endfor %}    if decoder.offset() != {{ message.name|upper }}_HEADER_BYTES {
+    let mut __decoder = Decoder::new(__wire);
+{% for field_ in message.fields %}{% if field_.is_descriptor %}    let {{ field_.cpp_name }}_offset = __decoder.get_u32()? as usize;
+    let {{ field_.cpp_name }}_count = __decoder.get_u32()? as usize;
+{% elif not field_.is_inline %}{{ decode_value(field_.type, field_.cpp_name, "    ") }}{% endif %}{% endfor %}    if __decoder.offset() != {{ message.name|upper }}_HEADER_BYTES {
         return Err(CodecError::InvalidMessage);
     }
-    let mut cursor = {{ message.name|upper }}_HEADER_BYTES;
-{% for field_ in message.dynamic_fields %}{% if field_.is_descriptor %}    if {{ field_.cpp_name }}_offset != cursor || {{ field_.cpp_name }}_count > {{ field_.type.bound }} {
+    let mut __cursor = {{ message.name|upper }}_HEADER_BYTES;
+{% for field_ in message.dynamic_fields %}{% if field_.is_descriptor %}    if {{ field_.cpp_name }}_offset != __cursor || {{ field_.cpp_name }}_count > {{ field_.type.bound }} {
         return Err(CodecError::BoundExceeded);
     }
     let {{ field_.cpp_name }}_count = {{ field_.cpp_name }}_count;
 {% else %}    let {{ field_.cpp_name }}_count = {% if field_.length_field %}{{ rust_ident(field_.length_field) }} as usize{% elif field_.type.kind == "vector" %}{
-        let payload_bytes = buffer.len().saturating_sub(cursor);
+        let payload_bytes = __wire.len().saturating_sub(__cursor);
         if payload_bytes % {{ field_.element_size }} != 0 {
             return Err(CodecError::InvalidMessage);
         }
         payload_bytes / {{ field_.element_size }}
-    }{% else %}buffer.len().saturating_sub(cursor){% endif %};
+    }{% else %}__wire.len().saturating_sub(__cursor){% endif %};
     if {{ field_.cpp_name }}_count > {{ field_.type.bound }} {
         return Err(CodecError::BoundExceeded);
     }
-{% endif %}    let end = cursor.checked_add({% if field_.type.kind == "vector" %}{{ field_.cpp_name }}_count.checked_mul({{ field_.element_size }}).ok_or(CodecError::Overflow)?{% else %}{{ field_.cpp_name }}_count{% endif %}).ok_or(CodecError::Overflow)?;
-    if end > buffer.len() {
+{% endif %}    let __end = __cursor.checked_add({% if field_.type.kind == "vector" %}{{ field_.cpp_name }}_count.checked_mul({{ field_.element_size }}).ok_or(CodecError::Overflow)?{% else %}{{ field_.cpp_name }}_count{% endif %}).ok_or(CodecError::Overflow)?;
+    if __end > __wire.len() {
         return Err(CodecError::Truncated);
     }
-{% if field_.type.kind == "bytes" %}    let {{ field_.cpp_name }} = &buffer[cursor..end];
-{% elif field_.type.kind == "string" %}    let {{ field_.cpp_name }} = core::str::from_utf8(&buffer[cursor..end]).map_err(|_| CodecError::InvalidUtf8)?;
+{% if field_.type.kind == "bytes" %}    let {{ field_.cpp_name }} = &__wire[__cursor..__end];
+{% elif field_.type.kind == "string" %}    let {{ field_.cpp_name }} = core::str::from_utf8(&__wire[__cursor..__end]).map_err(|_| CodecError::InvalidUtf8)?;
 {% elif field_.type.kind == "vector" %}    let mut {{ field_.cpp_name }} = alloc::vec::Vec::with_capacity({{ field_.cpp_name }}_count);
-    let mut {{ field_.cpp_name }}_decoder = Decoder::new(&buffer[cursor..end]);
+    let mut {{ field_.cpp_name }}_decoder = Decoder::new(&__wire[__cursor..__end]);
     for _ in 0..{{ field_.cpp_name }}_count {
-{{ decode_value(field_.type.element, "item", "        ", field_.cpp_name ~ "_decoder") }}        {{ field_.cpp_name }}.push(item);
+{{ decode_value(field_.type.element, "__item", "        ", field_.cpp_name ~ "_decoder") }}        {{ field_.cpp_name }}.push(__item);
     }
     if !{{ field_.cpp_name }}_decoder.is_empty() {
         return Err(CodecError::InvalidMessage);
     }
-{% endif %}    cursor = end;
-{% endfor %}    if cursor != buffer.len() {
+{% endif %}    __cursor = __end;
+{% endfor %}    if __cursor != __wire.len() {
         return Err(CodecError::InvalidMessage);
     }
     Ok({{ message.name }} {
@@ -331,12 +493,14 @@ pub fn decode_{{ message.name|lower }}{{ "<'a>" if message.lifetime else "" }}(
 {% endfor %}
 
 {% for method in methods %}
+#[cfg(feature = "naos")]
 pub struct {{ method.request.name }}Received{{ "<'a>" if method.request.lifetime else "" }} {
     pub request: {{ method.request.name }}{{ "<'a>" if method.request.lifetime else "" }},
     pub resources: ReceivedResources,
     pub responder: OwnedHandle,
 }
 
+#[cfg(feature = "naos")]
 pub fn receive_{{ method.name }}<'a>(endpoint: &ProtocolServerEndpoint, wire: &'a mut [u8]) -> Result<{{ method.request.name }}Received{{ "<'a>" if method.request.lifetime else "" }}, CallError> {
     let mut raw_resources = [sys::HANDLE_INVALID; MAX_RESOURCES];
     let mut frame = sys::ChannelReceiveFrame {
@@ -347,7 +511,7 @@ pub fn receive_{{ method.name }}<'a>(endpoint: &ProtocolServerEndpoint, wire: &'
         resource_capacity: MAX_RESOURCES as u64,
         ..sys::ChannelReceiveFrame::default()
     };
-    let status = unsafe { sys::_na_channel_receive(endpoint.get(), &mut frame) };
+    let status = unsafe { (crate::kernel_ops::ops().channel_receive)(endpoint.get(), &mut frame) };
     if status != sys::STATUS_OK {
         return Err(CallError::Status(status));
     }
@@ -379,20 +543,21 @@ pub fn receive_{{ method.name }}<'a>(endpoint: &ProtocolServerEndpoint, wire: &'
 }
 
 {% if method.oneway %}
-pub fn send_{{ method.name }}<'a>(target: &ProtocolClientEndpoint, value: &{{ method.request.name }}{{ "<'a>" if method.request.lifetime else "" }}, resources: ResourceTable<'_>, buffer: &mut [u8]) -> Result<(), CallError> {
+#[cfg(feature = "naos")]
+pub fn send_{{ method.name }}<'a>(target: &ProtocolClientEndpoint, value: &{{ method.request.name }}{{ "<'a>" if method.request.lifetime else "" }}, resources: ResourceTable<'_>, __wire: &mut [u8]) -> Result<(), CallError> {
     let dispositions = resources.as_slice();
     validate_{{ method.name }}_request_resources(value, dispositions).map_err(CallError::Codec)?;
-    let written = encode_{{ method.name }}_request(value, buffer).map_err(CallError::Codec)?;
+    let written = encode_{{ method.name }}_request(value, __wire).map_err(CallError::Codec)?;
     let frame = sys::SubmitFrame {
         struct_size: core::mem::size_of::<sys::SubmitFrame>() as u32,
         method_id: METHOD_{{ method.macro_name }},
-        request: if written == 0 { 0 } else { buffer.as_ptr() as u64 },
+        request: if written == 0 { 0 } else { __wire.as_ptr() as u64 },
         request_bytes: written as u64,
         resources: if dispositions.is_empty() { 0 } else { dispositions.as_ptr() as u64 },
         resource_count: dispositions.len() as u64,
         ..sys::SubmitFrame::default()
     };
-    let status = unsafe { sys::_na_invoke_oneway(target.get(), &frame) };
+    let status = unsafe { (crate::kernel_ops::ops().invoke_oneway)(target.get(), &frame) };
     if status != sys::STATUS_OK {
         return Err(CallError::Status(status));
     }
@@ -400,14 +565,15 @@ pub fn send_{{ method.name }}<'a>(target: &ProtocolClientEndpoint, value: &{{ me
     Ok(())
 }
 {% else %}
-pub fn submit_{{ method.name }}<'a>(target: &ProtocolClientEndpoint, value: &{{ method.request.name }}{{ "<'a>" if method.request.lifetime else "" }}, resources: ResourceTable<'_>, buffer: &mut [u8], operation_budget: u64) -> Result<Invocation, CallError> {
+#[cfg(feature = "naos")]
+pub fn submit_{{ method.name }}<'a>(target: &ProtocolClientEndpoint, value: &{{ method.request.name }}{{ "<'a>" if method.request.lifetime else "" }}, resources: ResourceTable<'_>, __wire: &mut [u8], operation_budget: u64) -> Result<Invocation, CallError> {
     let dispositions = resources.as_slice();
     validate_{{ method.name }}_request_resources(value, dispositions).map_err(CallError::Codec)?;
-    let written = encode_{{ method.name }}_request(value, buffer).map_err(CallError::Codec)?;
+    let written = encode_{{ method.name }}_request(value, __wire).map_err(CallError::Codec)?;
     let frame = sys::SubmitFrame {
         struct_size: core::mem::size_of::<sys::SubmitFrame>() as u32,
         method_id: METHOD_{{ method.macro_name }},
-        request: if written == 0 { 0 } else { buffer.as_ptr() as u64 },
+        request: if written == 0 { 0 } else { __wire.as_ptr() as u64 },
         request_bytes: written as u64,
         resources: if dispositions.is_empty() { 0 } else { dispositions.as_ptr() as u64 },
         resource_count: dispositions.len() as u64,
@@ -415,7 +581,7 @@ pub fn submit_{{ method.name }}<'a>(target: &ProtocolClientEndpoint, value: &{{ 
         ..sys::SubmitFrame::default()
     };
     let mut raw_invocation = sys::HANDLE_INVALID;
-    let status = unsafe { sys::_na_invoke_submit(target.get(), &frame, &mut raw_invocation) };
+    let status = unsafe { (crate::kernel_ops::ops().invoke_submit)(target.get(), &frame, &mut raw_invocation) };
     if status != sys::STATUS_OK {
         return Err(CallError::Status(status));
     }
@@ -428,6 +594,52 @@ pub fn submit_{{ method.name }}<'a>(target: &ProtocolClientEndpoint, value: &{{ 
 {% endif %}
 
 {% if not method.oneway %}
+/// Invoke this method through any platform transport.  This helper is the
+/// generated boundary between pure protocol encoding and platform runtime;
+/// it does not inspect or construct NaOS handles.
+pub async fn invoke_{{ method.name }}_transport<'a, T>(
+    transport: &'a T,
+    endpoint: &'a T::Endpoint,
+    value: &'a {{ method.request.name }}{{ "<'a>" if method.request.lifetime else "" }},
+    wire: &'a mut [u8],
+    resources: &'a [crate::transport::ResourceDescriptor],
+    bulk: &'a [crate::transport::BulkBuffer],
+    request_id: u64,
+) -> Result<T::Response, crate::transport::TransportCallError<T::Error>>
+where
+    T: crate::transport::RpcTransport,
+{
+    let written = encode_{{ method.name }}_request(value, wire)
+        .map_err(crate::transport::TransportCallError::Codec)?;
+    let response = transport
+        .invoke(
+            endpoint,
+            crate::transport::RpcRequest {
+                protocol_uuid: PROTOCOL_UUID,
+                revision: PROTOCOL_REVISION,
+                method_id: METHOD_{{ method.macro_name }},
+                request_id,
+                target: None,
+                payload: &wire[..written],
+                resources,
+                bulk,
+            },
+        )
+        .await
+        .map_err(crate::transport::TransportCallError::Transport)?;
+    if response.protocol_uuid() != PROTOCOL_UUID
+        || response.revision() != PROTOCOL_REVISION
+        || response.method_id() != METHOD_{{ method.macro_name }}
+        || response.resources().len() != {{ method.response.resource_count }}
+    {
+        return Err(crate::transport::TransportCallError::Codec(CodecError::InvalidMessage));
+    }
+    Ok(response)
+}
+{% endif %}
+
+{% if not method.oneway %}
+#[cfg(feature = "naos")]
 {% if method.response_resources %}
 pub fn take_{{ method.name }}<'a>(invocation: &mut Invocation, wire: &'a mut [u8]) -> Result<({{ method.response.name }}{{ "<'a>" if method.response.lifetime else "" }}, ReceivedResources), CallError> {
 {% else %}
@@ -442,7 +654,7 @@ pub fn take_{{ method.name }}<'a>(invocation: &mut Invocation, wire: &'a mut [u8
         resource_capacity: MAX_RESOURCES as u64,
         ..sys::ResultFrame::default()
     };
-    let status = unsafe { sys::_na_invocation_take_result(invocation.get(), &mut frame) };
+    let status = unsafe { (crate::kernel_ops::ops().invocation_take_result)(invocation.get(), &mut frame) };
     if status != sys::STATUS_OK {
         return Err(CallError::Status(status));
     }
@@ -477,19 +689,20 @@ pub fn take_{{ method.name }}<'a>(invocation: &mut Invocation, wire: &'a mut [u8
 {% else %}    Ok(response)
 {% endif %}}
 
-pub fn reply_{{ method.name }}<'a>(responder: OwnedHandle, value: &{{ method.response.name }}{{ "<'a>" if method.response.lifetime else "" }}, resources: ResourceTable<'_>, buffer: &mut [u8]) -> Result<(), CallError> {
+#[cfg(feature = "naos")]
+pub fn reply_{{ method.name }}<'a>(responder: OwnedHandle, value: &{{ method.response.name }}{{ "<'a>" if method.response.lifetime else "" }}, resources: ResourceTable<'_>, __wire: &mut [u8]) -> Result<(), CallError> {
     let dispositions = resources.as_slice();
     validate_{{ method.name }}_response_resources(value, dispositions).map_err(CallError::Codec)?;
-    let written = encode_{{ method.name }}_response(value, buffer).map_err(CallError::Codec)?;
+    let written = encode_{{ method.name }}_response(value, __wire).map_err(CallError::Codec)?;
     let frame = sys::ReplyFrame {
         struct_size: core::mem::size_of::<sys::ReplyFrame>() as u32,
-        bytes: if written == 0 { 0 } else { buffer.as_ptr() as u64 },
+        bytes: if written == 0 { 0 } else { __wire.as_ptr() as u64 },
         byte_count: written as u64,
         resources: if dispositions.is_empty() { 0 } else { dispositions.as_ptr() as u64 },
         resource_count: dispositions.len() as u64,
         ..sys::ReplyFrame::default()
     };
-    let status = unsafe { sys::_na_responder_reply(responder.get(), &frame) };
+    let status = unsafe { (crate::kernel_ops::ops().responder_reply)(responder.get(), &frame) };
     if status != sys::STATUS_OK {
         return Err(CallError::Status(status));
     }
@@ -498,6 +711,7 @@ pub fn reply_{{ method.name }}<'a>(responder: OwnedHandle, value: &{{ method.res
     Ok(())
 }
 
+#[cfg(feature = "naos")]
 pub fn fail_{{ method.name }}(responder: OwnedHandle, execution: u32, reason: u32, protocol_error: i64) -> Result<(), CallError> {
     let frame = sys::FailFrame {
         struct_size: core::mem::size_of::<sys::FailFrame>() as u32,
@@ -506,7 +720,7 @@ pub fn fail_{{ method.name }}(responder: OwnedHandle, execution: u32, reason: u3
         protocol_error,
         ..sys::FailFrame::default()
     };
-    let status = unsafe { sys::_na_responder_fail(responder.get(), &frame) };
+    let status = unsafe { (crate::kernel_ops::ops().responder_fail)(responder.get(), &frame) };
     if status != sys::STATUS_OK {
         return Err(CallError::Status(status));
     }
@@ -515,3 +729,126 @@ pub fn fail_{{ method.name }}(responder: OwnedHandle, execution: u32, reason: u3
 }
 {% endif %}
 {% endfor %}
+
+//
+// Generated server surface
+//
+
+/// Handler contract implemented by every server of the {{ manifest.protocol }} protocol.
+///
+/// A handler returns [`MethodReply`] on success (response value plus any
+/// transferred resources) or [`FailInvocation`] on failure.  Domain errors
+/// declared with `@errors(...)` travel as negative POSIX errnos via
+/// [`FailInvocation::domain`] using the generated `METHOD_X_ERROR_Y`
+/// constants below; transport-style failures use the explicit outcome/reason
+/// pairs.  A response may borrow from `self` (for example a scratch buffer);
+/// it cannot borrow from the request, so handlers copy what they keep.
+
+#[cfg(feature = "naos")]
+pub trait {{ protocol }}Handler {
+{% for method in methods %}{% if method.oneway %}
+    /// Oneway invocation: no responder exists and delivery failures are silent.
+    fn {{ method.name }}(&mut self, request: {{ method.request.name }}{{ "<'_>" if method.request.lifetime else "" }});
+{% else %}
+    fn {{ method.name }}<'s>(
+        &'s mut self,
+        request: {{ method.request.name }}{{ "<'_>" if method.request.lifetime else "" }},
+    ) -> Result<MethodReply<'s, {{ method.response.name }}{{ "<'s>" if method.response.lifetime else "" }}>, FailInvocation>;
+{% endif %}{% endfor %}
+}
+
+/// Route one received request to `handler` and deliver exactly one reply or
+/// typed failure.
+///
+/// Wire-format violations (undecodable payload, resource disposition
+/// mismatch, wrong method shape) answer with the canonical
+/// `protocol_violation` failure; ids outside this revision of the protocol
+/// (including reserved ids) answer with `unsupported`.  Both rejections
+/// report [`DispatchOutcome::Rejected`]; callers SHOULD close the server
+/// endpoint after a rejection, mirroring the C++ dispatcher.  Successful
+/// replies transfer their MOVE resources to the caller before returning.
+#[cfg(feature = "naos")]
+pub fn dispatch(
+    handler: &mut dyn {{ protocol }}Handler,
+    incoming: IncomingRequest<'_>,
+    __reply_wire: &mut [u8],
+) -> Result<DispatchOutcome, CallError> {
+    match incoming.method_id {
+{% for method in methods %}
+        METHOD_{{ method.macro_name }} => {
+            let request = match decode_{{ method.name }}_request(incoming.wire) {
+                Ok(request) => request,
+                Err(_) => {
+{% if method.oneway %}
+                    // Oneway arrivals carry no responder: reject silently.
+                    return Ok(DispatchOutcome::Rejected);
+                }
+            };
+            if validate_{{ method.name }}_request_received_resources(&request, &incoming.resources).is_err() {
+                return Ok(DispatchOutcome::Rejected);
+            }
+            handler.{{ method.name }}(request);
+            Ok(DispatchOutcome::Accepted)
+        }
+{% else %}
+                    return reject_request(incoming, false);
+                }
+            };
+            if validate_{{ method.name }}_request_received_resources(&request, &incoming.resources).is_err() {
+                return reject_request(incoming, false);
+            }
+            match incoming.responder {
+                Some(mut __responder) => match handler.{{ method.name }}(request) {
+                    Ok(__reply) => {
+                        let __written = match encode_{{ method.name }}_response(&__reply.response, __reply_wire)
+                        {
+                            Ok(__written) => __written,
+                            Err(_) => return reject_protocol_violation(&mut __responder),
+                        };
+                        if validate_{{ method.name }}_response_resources(
+                            &__reply.response,
+                            __reply.resources.as_slice(),
+                        )
+                        .is_err()
+                        {
+                            return reject_protocol_violation(&mut __responder);
+                        }
+                        __responder
+                            .reply(&__reply_wire[..__written], __reply.resources.as_slice())
+                            .map_err(CallError::Status)?;
+                        __reply.resources.commit_move();
+                        Ok(DispatchOutcome::Completed)
+                    }
+                    Err(__failure) => {
+                        __responder.fail(__failure).map_err(CallError::Status)?;
+                        Ok(DispatchOutcome::Completed)
+                    }
+                },
+                // Twoway method without a responder capability: unrecoverable
+                // protocol violation that cannot be reported anywhere.
+                None => Ok(DispatchOutcome::Rejected),
+            }
+        }
+{% endif %}
+{% endfor %}
+        _ => reject_request(incoming, true),
+    }
+}
+
+/// Serial serve loop bound to this protocol's handler.
+///
+/// Equivalent to [`crate::server::serve_requests`] wired to [`dispatch`]:
+/// invocations are processed one at a time until the endpoint fails.
+/// Methods annotated `@concurrent` still run serially here; concurrent
+/// multiplexing is future work layered on `receive_request` + `dispatch`.
+#[cfg(feature = "naos")]
+pub fn serve(
+    endpoint: &ProtocolServerEndpoint,
+    handler: &mut dyn {{ protocol }}Handler,
+    wire: &mut [u8],
+    reply_wire: &mut [u8],
+) -> Result<(), CallError> {
+    serve_requests(endpoint, wire, reply_wire, |incoming, reply_wire| {
+        dispatch(handler, incoming, reply_wire)
+    })
+}

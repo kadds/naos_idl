@@ -1,0 +1,26 @@
+library naos.system;
+
+// Framebuffer device service.  The kernel owns the physical display memory
+// and exposes it to a single user writer through a direct-mapped
+// MemoryObject.  Geometry (pitch/width/height/bpp) matches the Linux
+// framebuffer information ABI fields consoled already consumes.
+struct FramebufferInfo {
+    u64 width @id(1);
+    u64 height @id(2);
+    u64 pitch @id(3);         // bytes per scanline
+    u64 bpp @id(4);
+    u64 type @id(5);          // FB_TYPE_PACKED_PIXELS = 0
+    u64 smem_bytes @id(6);    // page-aligned mapped buffer size
+};
+
+protocol Framebuffer @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1028") @revision(1) @features(0) @scope(23) @uapi_name("FRAMEBUFFER") @scope_name("FRAMEBUFFER") {
+    // Returns the display memory as a writable, MAP-able MemoryObject plus
+    // the geometry needed to render into it.  Each call hands out a fresh
+    // capability to the same physical framebuffer; the caller must map it
+    // before writing.  The display authority is gated by the
+    // NA_DISPLAY_RIGHT_WRITER protocol right.
+    method get @id(1) @rights(display_writer) @max_bytes(65536) -> {
+        FramebufferInfo info @id(1);
+        handle<memory_object, memory_object_read + memory_object_write + memory_object_map + transfer, move> framebuffer @id(2);
+    };
+};

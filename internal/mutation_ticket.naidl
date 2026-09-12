@@ -1,0 +1,21 @@
+library naos.internal;
+
+// Private protocol (doc/VFS_BLOCK_DEVICE_ADR.md §6.4).  Not part of the
+// application SDK: headers ship with the worker toolchain only.
+
+// MutationTicket is a reservation lease, not a two-phase commit: the local
+// metadata commit performed while holding the reservation is the only
+// linearization point; commit/abort merely release the reservation.  abort
+// is legal only before any local side effect.  status shares the canonical
+// state table with MountTicket; commit enters COMMITTING when vfsd accepts it
+// and expiry is frozen from that point onward.
+protocol MutationTicket @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1027") @revision(1) @features(0) @scope(22) @uapi_name("MUTATION_TICKET") @scope_name("MUTATION_TICKET") {
+    method commit @id(1) @rights(mutation_ticket_control)
+            @errors(EINVAL, EIO) ->;
+    method abort @id(2) @rights(mutation_ticket_control)
+            @errors(EINVAL, EIO) ->;
+    // Idempotent reconciliation query for OUTCOME_UNKNOWN.
+    method status @id(3) @rights(mutation_ticket_control) @idempotent -> {
+        u32 state @id(1);
+    };
+};

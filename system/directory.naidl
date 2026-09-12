@@ -1,29 +1,10 @@
 library naos.system;
 
-struct Stat {
-    u64 device @id(1);
-    u64 inode @id(2);
-    u64 links @id(3);
-    u32 mode @id(4);
-    u32 uid @id(5);
-    u32 gid @id(6);
-    u32 padding @id(7);
-    u64 device_id @id(8);
-    i64 size @id(9);
-    i64 block_size @id(10);
-    i64 blocks @id(11);
-    i64 access_seconds @id(12);
-    i64 access_nanoseconds @id(13);
-    i64 modify_seconds @id(14);
-    i64 modify_nanoseconds @id(15);
-    i64 change_seconds @id(16);
-    i64 change_nanoseconds @id(17);
-    i64 unused0 @id(18);
-    i64 unused1 @id(19);
-    i64 unused2 @id(20);
-};
+// POSIX stat wire shape shared with File via idl/system/fragments/stat.naidl.
+include "fragments/stat.naidl";
 
-protocol Directory @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1003") @revision(1) @features(0) @scope(3) @uapi_name("DIRECTORY") {
+
+protocol Directory @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1003") @revision(4) @features(0) @scope(3) @uapi_name("DIRECTORY") {
     method open @id(1) @max_bytes(65536) {
         u64 mode @id(1);
         u64 flags @id(2);
@@ -31,13 +12,18 @@ protocol Directory @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1003") @revision(1) @f
     } -> {
         handle<resource, transfer, move> object @id(1);
     };
+    // Revision 3 lists directory records through a bulk region
+    // (USERSPACE_FILESYSTEM_ADR §5.6.2).  `requested_bytes` stays the
+    // caller's byte budget for this page of records. The buffer is a bounded
+    // MemoryView and `bytes` reports how many record bytes were written.
     method list @id(2) @max_bytes(65536) {
         u64 offset @id(1);
         u64 requested_bytes @id(2);
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(3);
     } -> {
         u64 next @id(1);
         u64 count @id(2);
-        bytes<65536> records @id(3) @inline;
+        u64 bytes @id(3);
     };
     method stat @id(3) -> {
         Stat value @id(1);
@@ -85,4 +71,61 @@ protocol Directory @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1003") @revision(1) @f
     };
     method set_current @id(12) ->;
     method set_root @id(13) ->;
+    // Revision 2: POSIX interface completion (USERSPACE_FILESYSTEM_ADR
+    // §5.3 item 6).  fork/spawn inheritance requires a fresh unique
+    // endpoint per inherited directory fd; same-process dup() is runtime
+    // reference counting and must never call handle_duplicate.
+    method clone_binding @id(14) -> {
+        client_end<directory, transfer, move> directory @id(1);
+    };
+    // Path-form stat replacing the mlibc open+stat simulation.  flags bit0
+    // is NA_DIRECTORY_LOOKUP_FLAG_NOFOLLOW (POSIX lstat semantics): it
+    // applies only to the final component -- intermediate components are
+    // always followed and must be directories (ENOTDIR); a dangling
+    // symlink under NOFOLLOW reports its own Stat (type LNK) instead of
+    // ENOENT; symlink loops fail with ELOOP through the global walk
+    // budget.  NOFOLLOW does not change mount traversal: a mountpoint in
+    // the final component still enters the mounted root.
+    method stat_node @id(15) @max_bytes(65536) @errors(ENOENT, ELOOP, ENOTDIR, EINVAL) {
+        u64 flags @id(1);            // bit0 = NA_DIRECTORY_LOOKUP_FLAG_NOFOLLOW
+        u64 path_size @id(2);
+        bytes<4095> path @id(3) @inline @length_field("path_size");
+    } -> {
+        Stat value @id(1);
+    };
+    // fsync(dirfd): persistent backends must make every entry/metadata
+    // change durable within their transaction boundary before returning;
+    // RAM backends succeed without persisting anything.
+    method sync @id(16) @errors(EIO) ->;
+    // Two-dirfd atomic rename.  new_parent arrives with MOVE disposition:
+    // mlibc clones its dirfd via clone_binding and moves the temporary
+    // copy into the request; the server consumes and drops it while the
+    // caller keeps its original handle.  Server validation order is fixed:
+    // flag legality first, then filesystem-instance consistency of both
+    // endpoints (EXDEV immediately, no side effects), then a single
+    // transactional commit via NamespaceBinding.begin_mutation.  v1
+    // accepts flags == 0 only; NOREPLACE/EXCHANGE bits are reserved.
+    method rename_at @id(17) @max_bytes(65536)
+            @errors(EINVAL, EXDEV, EBUSY, ENOENT, EISDIR, ENOTDIR, EEXIST) {
+        u64 flags @id(1);            // v1 只接受零；NOREPLACE/EXCHANGE 位预留
+        client_end<directory, transfer, move> new_parent @id(2);
+        u64 first_size @id(3);
+        u64 second_size @id(4);
+        bytes<4095> first @id(5) @inline @length_field("first_size");
+        bytes<4095> second @id(6) @inline @length_field("second_size");
+    } ->;
+    // Two-dirfd hard link; same MOVE-disposition new_parent contract as
+    // rename_at.  flags bit0 carries AT_SYMLINK_FOLLOW semantics.  An
+    // existing link target fails with EEXIST; formats that cannot express
+    // hard links fail with EOPNOTSUPP.
+    method link_at @id(18) @max_bytes(65536)
+            @errors(EINVAL, EXDEV, EBUSY, ENOENT, ELOOP, EEXIST, EOPNOTSUPP) {
+        u64 flags @id(1);            // bit0 = AT_SYMLINK_FOLLOW 语义
+        client_end<directory, transfer, move> new_parent @id(2);
+        u64 first_size @id(3);
+        u64 second_size @id(4);
+        bytes<4095> first @id(5) @inline @length_field("first_size");
+        bytes<4095> second @id(6) @inline @length_field("second_size");
+    } ->;
+    reserved @uapi_name("DIRECTORY_SET_METADATA") @id(19);
 };

@@ -5,7 +5,7 @@ struct bounded_bytes { const std::uint8_t *data; std::uint32_t size; };
 struct bounded_string { const char *data; std::uint32_t size; };
 template <typename T> struct bounded_vector { T *data = nullptr; std::uint32_t count = 0; };
 struct resource_index { std::uint32_t value = 0; };
-using resource_metadata_validator = bool (*)(void *, na_handle_t, std::uint32_t, std::uint64_t, na_meta_rights_t);
+using resource_metadata_validator = bool (*)(void *, na_handle_t, std::uint32_t, std::uint64_t, na_meta_rights_t, std::uint64_t);
 using resource_closer = void (*)(void *, na_handle_t);
 struct async_transport {
     void *context = nullptr;
@@ -85,12 +85,13 @@ class native_transport {
     static void close_resource(void *context, na_handle_t handle) {
         auto *self = from(context); if (self->api_.handle_close != nullptr) (void)self->api_.handle_close(self->api_.context, handle);
     }
-    static bool validate_resource(void *context, na_handle_t handle, std::uint32_t expected_binding, std::uint64_t expected_scope, na_meta_rights_t required_rights) {
+    static bool validate_resource(void *context, na_handle_t handle, std::uint32_t expected_binding, std::uint64_t expected_scope, na_meta_rights_t required_rights, std::uint64_t required_protocol_rights) {
         auto *self = from(context); if (self->api_.handle_get_info == nullptr) return false;
         na_handle_info_t info{}; info.struct_size = sizeof(info); if (self->api_.handle_get_info(self->api_.context, handle, &info) != NA_STATUS_OK) return false;
         if (expected_binding != NA_BINDING_NONE && info.binding != expected_binding) return false;
         if (expected_scope != 0 && info.scope != expected_scope) return false;
-        return (info.meta_rights & required_rights) == required_rights;
+        if ((info.meta_rights & required_rights) != required_rights) return false;
+        return (info.protocol_rights & required_protocol_rights) == required_protocol_rights;
     }
     native_transport_api api_;
 };

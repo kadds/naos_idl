@@ -1,0 +1,41 @@
+library naos.system;
+
+// BlockDeviceFactory.acquire.flags: issue a lease without
+// block_write/block_flush/block_discard rights (VFS_BLOCK_DEVICE_ADR.md §6.1).
+bits BlockDeviceFactoryAcquireFlag @uapi_name("BLOCK_DEVICE_FACTORY_ACQUIRE_FLAG") {
+    READ_ONLY @id(1);
+};
+
+// Wire shapes frozen by doc/VFS_BLOCK_DEVICE_ADR.md §6.1.
+struct BlockMediumInfo {
+    u64 medium_id @id(1);              // opaque; stable only within this physical medium lifetime
+    u64 media_generation @id(2);       // changes on medium swap, resize, or removal
+    u64 logical_block_bytes @id(3);
+    u64 physical_block_bytes @id(4);
+    u64 total_block_count @id(5);
+    u64 max_transfer_blocks @id(6);
+    u64 max_transfer_bytes @id(7);
+    u64 max_in_flight @id(8);
+    u64 features @id(9);
+};
+
+protocol BlockDeviceFactory @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1025") @revision(1) @features(0) @scope(20) @uapi_name("BLOCK_DEVICE_FACTORY") @scope_name("BLOCK_DEVICE_FACTORY") {
+    method get_info @id(1) @rights(block_factory_inspect)
+            @errors(EIO, ENODEV) -> {
+        BlockMediumInfo value @id(1);
+    };
+    // Sole lease entry point for a physical medium.  start_lba + block_count
+    // must stay inside total_block_count without overflow; any overlap with
+    // an active lease under the same media_generation fails with EBUSY.
+    // v1 flags accept zero and READ_ONLY (bit0): a READ_ONLY lease carries
+    // no block_write/block_flush/block_discard right and write-class
+    // methods are rejected at admission (mapped to EACCES).
+    method acquire @id(2) @rights(block_factory_acquire)
+            @errors(EINVAL, EBUSY, ENODEV, EIO, EOVERFLOW) {
+        u64 start_lba @id(1);
+        u64 block_count @id(2);
+        u64 flags @id(3);
+    } -> {
+        handle<block_device, transfer, move> device @id(1);
+    };
+};

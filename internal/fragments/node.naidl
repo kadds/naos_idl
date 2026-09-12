@@ -1,0 +1,18 @@
+library naos.internal;
+
+// Worker-local, generation-tagged stable node identity -- never a bare
+// inode pointer.  A worker must change the generation before reusing a
+// node ID after deletion.
+struct NodeKey {
+    u64 node_id @id(1);
+    u64 generation @id(2);
+};
+
+// Global walk budget passed by value across every worker/vfsd hop; it only
+// ever decreases.  remaining_symlinks is decremented on each symlink
+// expansion; mount-traversal depth is enforced by vfsd, not on the wire.
+struct WalkContext {
+    u64 open_flags @id(1);             // O_NOFOLLOW and other lookup semantics
+    u32 remaining_symlinks @id(2);     // global symlink budget
+    u32 reserved @id(3);               // must be zero
+};

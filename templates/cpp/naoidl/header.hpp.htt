@@ -9,6 +9,14 @@
 #include <naos/generated/system_uapi.h>
 
 {% include "runtime.hpp.htt" %}
+{% if named_rights %}
+/* Named capability rights owned by the IDL layer (UAPI_DEFINED_RIGHTS in
+ * idl/naoidl.py).  Single source of truth: the NAMED_RIGHTS registry; the
+ * schema @rights tables decide which protocol emits each definition. */
+{% for right in named_rights %}
+#define {{ right.cpp }} ((std::uint64_t)1 << {{ right.shift }})
+{% endfor %}
+{% endif %}
 namespace {{ namespace }} {
 inline constexpr na_uuid_t protocol_uuid = { {
 {% for value in uuid_values %}{{ value }}{{ "," if not loop.last else "" }}{% endfor %} } };
@@ -17,6 +25,13 @@ inline constexpr std::uint64_t revision = {{ revision }};
 inline constexpr std::uint64_t features = {{ features }};
 inline constexpr std::uint32_t protocol_flags = {{ protocol_flags }};
 {% for enum in enums %}
+{% if enum.uapi_name is defined %}
+/* UAPI flag/state constants for {{ cpp_name(enum.name) }}; single source is
+ * the IDL declaration ({{ enum.name }}), not naos/abi.h. */
+{% for value in enum["values"] %}
+#define NA_{{ macro_name(enum.uapi_name) }}_{{ macro_name(value.name) }} ({{ value.id }}ULL)
+{% endfor %}
+{% else %}
 enum class {{ cpp_name(enum.name) }} : std::uint32_t {
 {% for value in enum["values"] %}    {{ cpp_name(value.name) }} = {{ value.id }},
 {% endfor %}};
@@ -29,6 +44,7 @@ inline bool {{ cpp_name(enum.name) }}_decode(naos::canonical::reader &reader, {{
 {% endfor %}    default: return false;
     }
 }
+{% endif %}
 {% endfor %}
 {% for struct in structs %}
 {% set name = struct.name %}
@@ -37,6 +53,19 @@ inline bool {{ cpp_name(enum.name) }}_decode(naos::canonical::reader &reader, {{
 {% endfor %}
 {% for method in methods %}
 inline constexpr std::uint64_t method_{{ cpp_name(method.name) }} = {{ method.id }};
+{% endfor %}
+{% for method in methods %}
+{% if method.errors %}
+// Declared domain error set for {{ cpp_name(method.name) }}: negative
+// POSIX errno values attached to typed failures.
+{% for error in method.errors %}inline constexpr std::int64_t {{ cpp_name(method.name)|lower }}_error_{{ cpp_name(error)|lower }} = -{{ errno_value(error) }}LL;
+{% endfor %}inline const char *{{ cpp_name(method.name)|lower }}_error_name(std::int64_t protocol_error) {
+    switch (protocol_error) {
+{% for error in method.errors %}    case -{{ errno_value(error) }}LL: return "{{ error }}";
+{% endfor %}    default: return nullptr;
+    }
+}
+{% endif %}
 {% endfor %}
 {% for declaration in declarations %}
 {% set message = declaration.message %}
@@ -53,7 +82,7 @@ inline constexpr std::uint64_t method_{{ cpp_name(method.name) }} = {{ method.id
 {% set bindings = declaration.metadata.bindings %}
 {% set scope = declaration.metadata.scope %}
 {% set rights = declaration.metadata.rights %}
-{% set has_resources = declaration.metadata.has_resources %}
+{% set protocol_rights = declaration.metadata.protocol_rights %}
 {% include "resource_metadata_validator.hpp.htt" %}
 {% set name = declaration.disposition.name %}
 {% set fields = declaration.disposition.fields %}

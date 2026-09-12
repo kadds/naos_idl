@@ -1,0 +1,69 @@
+library naos.system;
+
+// Feature bitset reported through BlockInfo.features /
+// BlockMediumInfo.features (VFS_BLOCK_DEVICE_ADR.md §6.1); unknown bits must
+// be ignored by clients.  Emitted as NA_BLOCK_DEVICE_FEATURE_*; single source
+// of truth for both the values and the UAPI macro spellings.
+bits BlockDeviceFeature @uapi_name("BLOCK_DEVICE_FEATURE") {
+    READ_ONLY @id(1);
+    FLUSH @id(2);
+    FUA @id(4);
+    DISCARD @id(8);
+    VOLATILE_WRITE_CACHE @id(16);
+};
+
+// Per-field v1 flag word: write.flags accepts only FUA = bit0;
+// read.flags must be zero.  Same-named semantic bits live in distinct
+// fields and deliberately do not share macros (§6.1).
+bits BlockDeviceWriteFlag @uapi_name("BLOCK_DEVICE_WRITE_FLAG") {
+    FUA @id(1);
+};
+
+struct BlockInfo {
+    u64 device_id @id(1);              // opaque; stable only within this object lifetime
+    u64 media_generation @id(2);       // changes on medium swap, resize, or removal
+    u64 logical_block_bytes @id(3);
+    u64 physical_block_bytes @id(4);
+    u64 block_count @id(5);
+    u64 max_transfer_blocks @id(6);
+    u64 max_transfer_bytes @id(7);
+    u64 max_in_flight @id(8);
+    u64 features @id(9);
+    u64 medium_id @id(10);             // same value domain as BlockMediumInfo.medium_id; shared flush ordering domain
+};
+
+protocol BlockDevice @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1022") @revision(2) @features(0) @scope(17) @uapi_name("BLOCK_DEVICE") @scope_name("BLOCK_DEVICE") {
+    method get_info @id(1) @rights(block_inspect) @concurrent
+            @errors(EIO, ENODEV) -> {
+        BlockInfo value @id(1);
+    };
+    // Logical-block-addressed data plane.  block_count must be nonzero,
+    // within max_transfer_blocks, and lba + block_count inside block_count;
+    // The buffer capability is a bounded MemoryView whose length is exactly
+    // the transfer window. It is copied into the invocation (caller keeps its
+    // handle) and includes MAP because the device service accesses the data
+    // plane by mapping the MemoryObject directly in its own address space.
+    // read.flags must be zero; write.flags accepts only FUA = bit0 and only
+    // when the device declares the FUA feature.
+    method read @id(2) @rights(block_read) @concurrent
+            @errors(EINVAL, EOPNOTSUPP, ENODEV, EIO) {
+        u64 lba @id(1);
+        u64 block_count @id(2);
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(3);
+        u64 flags @id(4);
+    } ->;
+    method write @id(3) @rights(block_write) @concurrent
+            @errors(EINVAL, EOPNOTSUPP, ENODEV, EIO) {
+        u64 lba @id(1);
+        u64 block_count @id(2);
+        handle<memory_object, memory_object_read + memory_object_map + transfer, duplicate> buffer @id(3);
+        u64 flags @id(4);
+    } ->;
+    method flush @id(4) @rights(block_flush) @concurrent
+            @errors(EOPNOTSUPP, ENODEV, EIO) ->;
+    method discard @id(5) @rights(block_discard) @concurrent
+            @errors(EINVAL, EOPNOTSUPP, ENODEV, EIO) {
+        u64 lba @id(1);
+        u64 block_count @id(2);
+    } ->;
+};

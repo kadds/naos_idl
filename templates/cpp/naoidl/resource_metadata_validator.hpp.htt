@@ -1,6 +1,6 @@
 {% macro metadata_checks(type_, expression, indent) %}
 {% if type_.kind in resource_kinds %}
-{{ indent }}if (!validate_resource(context, handles[{{ expression }}.value], {{ bindings[type_.kind] }}, {{ scope(type_.scope) or "0" }}, {{ rights(type_.rights) or "0" }})) {
+{{ indent }}if (!validate_resource(context, handles[{{ expression }}.value], {{ bindings[type_.kind] }}, {{ scope(type_.scope) or "0" }}, {{ rights(type_.rights) or "0" }}, {{ protocol_rights(type_.rights) or "0" }})) {
 {{ indent }}    naoidl::close_resource_batch(handles, resource_count, close_resource, context);
 {{ indent }}    return false;
 {{ indent }}}

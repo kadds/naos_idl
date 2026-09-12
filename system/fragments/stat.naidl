@@ -1,0 +1,27 @@
+library naos.system;
+
+// Shared POSIX stat wire shape included by File and Directory.  Field ids
+// 1..20 are frozen; both protocols must observe identical wire bytes, so
+// this is deliberately the single definition in the tree.
+struct Stat {
+    u64 device @id(1);
+    u64 inode @id(2);
+    u64 links @id(3);
+    u32 mode @id(4);
+    u32 uid @id(5);
+    u32 gid @id(6);
+    u32 padding @id(7);
+    u64 device_id @id(8);
+    i64 size @id(9);
+    i64 block_size @id(10);
+    i64 blocks @id(11);
+    i64 access_seconds @id(12);
+    i64 access_nanoseconds @id(13);
+    i64 modify_seconds @id(14);
+    i64 modify_nanoseconds @id(15);
+    i64 change_seconds @id(16);
+    i64 change_nanoseconds @id(17);
+    i64 unused0 @id(18);
+    i64 unused1 @id(19);
+    i64 unused2 @id(20);
+};

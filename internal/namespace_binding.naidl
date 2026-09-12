@@ -1,0 +1,62 @@
+library naos.internal;
+
+// Private protocol (doc/VFS_BLOCK_DEVICE_ADR.md §6.4).  Not part of the
+// application SDK: headers ship with the worker toolchain only.
+
+// NodeKey / WalkContext are shared with MountControl via
+// idl/internal/fragments/node.naidl.
+include "fragments/node.naidl";
+
+
+protocol NamespaceBinding @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1023") @revision(1) @features(0) @scope(18) @uapi_name("NAMESPACE_BINDING") @scope_name("NAMESPACE_BINDING") {
+    // Resolve an absolute path or absolute symlink target from this
+    // binding's visible root.  The returned object may be a File or a
+    // Directory endpoint.
+    method resolve_absolute @id(1) @rights(namespace_route) @max_bytes(65536)
+            @errors(ELOOP, ENOENT, ENOTDIR, EACCES, EINVAL) {
+        WalkContext walk @id(1);
+        u64 path_size @id(2);
+        bytes<4095> path @id(3) @inline @length_field("path_size");
+    } -> {
+        handle<resource, transfer, move> object @id(1);
+    };
+    // Legal only when current_node is the local filesystem root and the
+    // binding's mount_stack is non-empty (otherwise EINVAL); returns the
+    // parent filesystem's endpoint at the mountpoint.
+    method route_above @id(2) @rights(namespace_route) @errors(EINVAL) -> {
+        client_end<directory, transfer, move> directory @id(1);
+    };
+    // Succeeds only when {parent_mount = this mount, mountpoint} hits the
+    // topology; ENOENT means exactly that this local node carries no child
+    // mount -- every other error is a routing failure.
+    method enter_child_mount @id(3) @rights(namespace_route) @errors(ENOENT, EINVAL, EBUSY) {
+        NodeKey mountpoint @id(1);
+    } -> {
+        client_end<directory, transfer, move> directory @id(1);
+    };
+    // Derive a chroot binding for a subtree of the same worker
+    // ({visible_root_node = current_node = subtree_root}, empty
+    // mount_stack); the worker materializes the bound endpoint locally.
+    method derive_chroot @id(4) @rights(namespace_route) @errors(EINVAL, ENOENT) {
+        NodeKey subtree_root @id(1);
+    } -> {
+        client_end<namespace_binding, transfer, move> binding @id(1);
+    };
+    // Mutation reservation covering all four affected nodes plus both
+    // component names; returns the reservation lease ticket.  create/mkdir
+    // send all-zero old_* fields; unlink/rmdir send all-zero new_* fields.
+    method begin_mutation @id(5) @rights(namespace_route) @max_bytes(65536)
+            @errors(EINVAL, EBUSY, ENOENT, EEXIST, EXDEV) {
+        u32 operation @id(1);
+        NodeKey old_parent @id(2);
+        NodeKey old_target @id(3);
+        NodeKey new_parent @id(4);
+        NodeKey new_target @id(5);
+        u64 old_name_size @id(6);
+        bytes<255> old_name @id(7) @inline @length_field("old_name_size");
+        u64 new_name_size @id(8);
+        bytes<255> new_name @id(9) @inline @length_field("new_name_size");
+    } -> {
+        client_end<mutation_ticket, transfer, move> ticket @id(1);
+    };
+};

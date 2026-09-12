@@ -1,6 +1,6 @@
 library naos.system;
 
-protocol ServiceDirectory @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a100a") @revision(3) @features(0) @scope(10) @uapi_name("SERVICE_DIRECTORY") @scope_name("SERVICE_DIRECTORY") {
+protocol ServiceDirectory @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a100a") @revision(5) @features(0) @scope(10) @uapi_name("SERVICE_DIRECTORY") @scope_name("SERVICE_DIRECTORY") {
     method register @id(1) @max_bytes(65536) {
         handle<resource, transfer, move> service @id(1);
         string<65536> uri @id(2) @inline;
@@ -16,10 +16,21 @@ protocol ServiceDirectory @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a100a") @revisio
     method list @id(4) @max_bytes(65536) {
         u64 offset @id(1);
         u64 requested_bytes @id(2);
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(3);
     } -> {
         u64 next @id(1);
         u64 count @id(2);
-        bytes<65536> records @id(3) @inline;
+        u64 bytes @id(3);
+    };
+    method list_prefix @id(7) @max_bytes(65536) {
+        u64 offset @id(1);
+        u64 requested_bytes @id(2);
+        string<65536> prefix @id(3) @inline;
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(4);
+    } -> {
+        u64 next @id(1);
+        u64 count @id(2);
+        u64 bytes @id(3);
     };
     method listen @id(5) @max_bytes(65536) {
         u64 max_pending @id(1);

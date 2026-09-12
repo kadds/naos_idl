@@ -7,4 +7,8 @@
 {% for method in methods %}
 #define NAOIDL_{{ method.uapi_macro }}_METHOD_{{ method.name }} {{ method.id }}ULL
 {% endfor %}
+{% for reserved in reserved_methods %}
+/* Reserved ordinal; never reuse this method ID. */
+#define NA_METHOD_{{ reserved.name }} {{ reserved.id }}ULL
+{% endfor %}
 #endif

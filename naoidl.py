@@ -3,7 +3,7 @@
 
 The grammar is parsed by Lark and transformed into a semantic manifest and a
 freestanding C++ binding whose value fields are encoded explicitly in little
-endian. The generated manifest is the compatibility source of truth.
+endian. The generated manifest describes the schema consumed by the bindings.
 """
 
 from __future__ import annotations
@@ -11,8 +11,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 import re
+import struct
 import sys
 from dataclasses import dataclass, field
 from typing import Any, Iterable
@@ -68,13 +70,158 @@ class IdlError(Exception):
 
 NAOIDL_MAX_METHOD_ID = 256
 
-METHOD_RIGHTS = {
-    "terminal_read": "NA_TERMINAL_RIGHT_READ",
-    "terminal_write": "NA_TERMINAL_RIGHT_WRITE",
-    "terminal_control": "NA_TERMINAL_RIGHT_CONTROL",
-    "terminal_watch": "NA_TERMINAL_RIGHT_WATCH",
-    "terminal_admin": "NA_TERMINAL_RIGHT_ADMIN",
+# Manifest contract version. Version 2 adds per-method concurrency/error sets,
+# the per-protocol named-rights table and persisted reserved-method names.
+NAOIDL_MANIFEST_FORMAT = 2
+
+# Universal meta rights carried by na_resource_disposition_t.rights /
+# na_handle_info_t.meta_rights.  These are the only rights the disposition
+# channel can enforce; every other named right is protocol-local.
+META_RIGHTS = {
+    "duplicate": {"cpp": "NA_RIGHT_DUPLICATE", "rust": "sys::RIGHT_DUPLICATE", "bit": 1 << 0},
+    "transfer": {"cpp": "NA_RIGHT_TRANSFER", "rust": "sys::RIGHT_TRANSFER", "bit": 1 << 1},
+    "wait": {"cpp": "NA_RIGHT_WAIT", "rust": "sys::RIGHT_WAIT", "bit": 1 << 2},
+    "inspect": {"cpp": "NA_RIGHT_INSPECT", "rust": "sys::RIGHT_INSPECT", "bit": 1 << 3},
 }
+
+# Registry of every named protocol right referenced by schemas in this
+# tree.  This is the single source of truth for BOTH backends: C++ emits
+# the `cpp` macro, Rust emits `rust` when present or `(1 << bit)`.  Method
+# @rights(...) and resource-field declared rights must resolve here; an
+# unknown name is a hard compile error in both backends.  Bits follow the
+# frozen tables in doc/VFS_BLOCK_DEVICE_ADR.md §6 and naos/abi.h.
+NAMED_RIGHTS = {
+    "terminal_read": {"cpp": "NA_TERMINAL_RIGHT_READ", "rust": "sys::TERMINAL_RIGHT_READ", "bit": 1 << 8},
+    "terminal_write": {"cpp": "NA_TERMINAL_RIGHT_WRITE", "rust": "sys::TERMINAL_RIGHT_WRITE", "bit": 1 << 9},
+    "terminal_control": {"cpp": "NA_TERMINAL_RIGHT_CONTROL", "rust": None, "bit": 1 << 10},
+    "terminal_watch": {"cpp": "NA_TERMINAL_RIGHT_WATCH", "rust": None, "bit": 1 << 11},
+    "terminal_admin": {"cpp": "NA_TERMINAL_RIGHT_ADMIN", "rust": None, "bit": 1 << 12},
+    "service_directory_admin": {"cpp": "NA_SERVICE_DIRECTORY_RIGHT_ADMIN", "rust": None, "bit": 1 << 1},
+    "service_directory_system_manager": {
+        "cpp": "NA_SERVICE_DIRECTORY_RIGHT_SYSTEM_MANAGER", "rust": None, "bit": 1 << 3,
+    },
+    "process_wait": {"cpp": "NA_PROCESS_RIGHT_WAIT", "rust": None, "bit": 1 << 0},
+    "process_inspect": {"cpp": "NA_PROCESS_RIGHT_INSPECT", "rust": None, "bit": 1 << 1},
+    "process_job_control": {"cpp": "NA_PROCESS_RIGHT_JOB_CONTROL", "rust": None, "bit": 1 << 2},
+    "process_start": {"cpp": "NA_PROCESS_RIGHT_START", "rust": None, "bit": 1 << 3},
+    # Directional memory-object permissions: resource fields distinguish
+    # read-only buffers from writable ones through these names.
+    "memory_object_read": {"cpp": "NA_MEMORY_RIGHT_READ", "rust": None, "bit": 1 << 0},
+    "memory_object_write": {"cpp": "NA_MEMORY_RIGHT_WRITE", "rust": None, "bit": 1 << 1},
+    "memory_object_map": {"cpp": "NA_MEMORY_RIGHT_MAP", "rust": None, "bit": 1 << 2},
+    "memory_object_info": {"cpp": "NA_MEMORY_RIGHT_INFO", "rust": None, "bit": 1 << 3},
+    "display_writer": {"cpp": "NA_DISPLAY_RIGHT_WRITER", "rust": None, "bit": 1 << 3},
+    "block_inspect": {"cpp": "NA_BLOCK_DEVICE_RIGHT_INSPECT", "rust": None, "bit": 1 << 13},
+    "block_read": {"cpp": "NA_BLOCK_DEVICE_RIGHT_READ", "rust": None, "bit": 1 << 14},
+    "block_write": {"cpp": "NA_BLOCK_DEVICE_RIGHT_WRITE", "rust": None, "bit": 1 << 15},
+    "block_flush": {"cpp": "NA_BLOCK_DEVICE_RIGHT_FLUSH", "rust": None, "bit": 1 << 16},
+    "block_discard": {"cpp": "NA_BLOCK_DEVICE_RIGHT_DISCARD", "rust": None, "bit": 1 << 17},
+    "vfs_lookup": {"cpp": "NA_VFS_RIGHT_LOOKUP", "rust": None, "bit": 1 << 18},
+    "vfs_mount": {"cpp": "NA_VFS_RIGHT_MOUNT", "rust": None, "bit": 1 << 19},
+    "vfs_inspect": {"cpp": "NA_VFS_RIGHT_INSPECT", "rust": None, "bit": 1 << 20},
+    "namespace_route": {"cpp": "NA_NAMESPACE_BINDING_RIGHT_ROUTE", "rust": None, "bit": 1 << 21},
+    "mount_control": {"cpp": "NA_MOUNT_CONTROL_RIGHT_CONTROL", "rust": None, "bit": 1 << 22},
+    "block_factory_inspect": {"cpp": "NA_BLOCK_DEVICE_FACTORY_RIGHT_INSPECT", "rust": None, "bit": 1 << 23},
+    "block_factory_acquire": {"cpp": "NA_BLOCK_DEVICE_FACTORY_RIGHT_ACQUIRE", "rust": None, "bit": 1 << 24},
+    "mount_ticket_control": {"cpp": "NA_MOUNT_TICKET_RIGHT_CONTROL", "rust": None, "bit": 1 << 25},
+    "mutation_ticket_control": {"cpp": "NA_MUTATION_TICKET_RIGHT_CONTROL", "rust": None, "bit": 1 << 26},
+}
+
+# Named rights whose NA_* C++ macros are DEFINED by the generated headers
+# (emitted per protocol from this registry) instead of naos/include/naos/abi.h.
+# The registry stays the single source for the bit values; abi.h must not
+# re-declare any name in this set.  check-collisions enforces that every
+# name here is actually referenced by some schema, so a registry typo can
+# never silently drop a macro from the generated UAPI surface.
+UAPI_DEFINED_RIGHTS = frozenset({
+    "block_inspect", "block_read", "block_write", "block_flush", "block_discard",
+    "vfs_lookup", "vfs_mount", "vfs_inspect",
+    "namespace_route", "mount_control",
+    "block_factory_inspect", "block_factory_acquire",
+    "mount_ticket_control", "mutation_ticket_control",
+})
+
+def validate_uapi_right_coverage() -> None:
+    """Every UAPI_DEFINED_RIGHTS entry must be referenced by a schema."""
+    referenced: set[str] = set()
+    root = pathlib.Path(__file__).resolve().parent
+    for directory in IDL_SCHEMA_DIRS:
+        for path in sorted((root / directory).glob("*.naidl")):
+            referenced.update(item["name"] for item in manifest_for(path)["named_rights"])
+    missing = sorted(UAPI_DEFINED_RIGHTS - referenced)
+    if missing:
+        raise IdlError(f"UAPI_DEFINED_RIGHTS names unused by any schema: {missing}")
+
+# Capability scope registry.  There is deliberately no hand-maintained
+# name->number table: scopes are derived from the tree's own schemas,
+# where every protocol declares @scope(N) plus its UAPI/scope macro
+# names.  The literal scope name `resource` is the documented
+# generic-resource wildcard: generated validators deliberately do not
+# exact-match a scope for it because any protocol scope is acceptable;
+# metadata validation passes expected_scope 0, which both runtimes treat
+# as "any scope".  Any other unmapped scope name is a hard compile
+# error -- validators are never silently weakened.
+IDL_SCHEMA_DIRS = ("system", "internal")
+_PROTOCOL_ANNOTATION_RE = re.compile(r"@(\w+)\(([^()]*)\)")
+_PROTOCOL_HEADER_RE = re.compile(r"^protocol\s+(\w+)\s+([^{]*)", re.M)
+
+
+def protocol_scope_registry() -> dict[str, tuple[str, int]]:
+    """Derive name -> (C++ macro expression, numeric value) from the schemas.
+
+    The key is the snake_case protocol name (the spelling resource-field
+    annotations use, e.g. `client_end<terminal_master>`); the C++ macro
+    comes from @scope_name falling back to @uapi_name, and the numeric
+    value is @scope.  Scope numbers are global, so a number declared by
+    two schemas is rejected here before anything can be generated.
+    """
+    cached = getattr(protocol_scope_registry, "_registry", None)
+    if cached is not None:
+        return cached
+    registry: dict[str, tuple[str, int]] = {}
+    root = pathlib.Path(__file__).resolve().parent
+    for directory in IDL_SCHEMA_DIRS:
+        for path in sorted((root / directory).glob("*.naidl")):
+            header = _PROTOCOL_HEADER_RE.search(path.read_text(encoding="utf-8"))
+            if header is None:
+                raise IdlError(f"{path}: no protocol declaration")
+            name = header.group(1)
+            annotations = dict(_PROTOCOL_ANNOTATION_RE.findall(header.group(2)))
+            if "scope" not in annotations:
+                raise IdlError(f"{path}: protocol {name} does not declare @scope(N)")
+            value = int(annotations["scope"])
+            uapi = unquote(annotations["uapi_name"]) if "uapi_name" in annotations else name
+            scope_name = unquote(annotations["scope_name"]) if "scope_name" in annotations else uapi
+            entry = (f"NA_SCOPE_{macro_name(scope_name)}", value)
+            key = rust_module_name(name)
+            previous = registry.get(key)
+            if previous is not None and previous != entry:
+                raise IdlError(f"{path}: protocol {name} redeclares scope {previous} as {entry}")
+            registry[key] = entry
+    protocol_scope_registry._registry = registry
+    return registry
+
+# Canonical POSIX errno values used by @errors(...) declarations.  The
+# kernel attaches negative POSIX errnos to typed failures; unknown error
+# names are hard compile errors so manifests never contradict abi.h.
+ERRNO_VALUES = {
+    "EPERM": 1, "ENOENT": 2, "ESRCH": 3, "EINTR": 4, "EIO": 5, "ENXIO": 6, "E2BIG": 7,
+    "ENOEXEC": 8, "EBADF": 9, "ECHILD": 10, "EAGAIN": 11, "ENOMEM": 12, "EACCES": 13,
+    "EFAULT": 14, "ENOTBLK": 15, "EBUSY": 16, "EEXIST": 17, "EXDEV": 18, "ENODEV": 19,
+    "ENOTDIR": 20, "EISDIR": 21, "EINVAL": 22, "ENFILE": 23, "EMFILE": 24, "ENOTTY": 25,
+    "EFBIG": 27, "ENOSPC": 28, "ESPIPE": 29, "EROFS": 30, "EMLINK": 31, "EPIPE": 32,
+    "EDOM": 33, "ERANGE": 34, "EDEADLK": 35, "ENAMETOOLONG": 36, "ENOSYS": 38,
+    "ENOTEMPTY": 39, "ELOOP": 40, "EOVERFLOW": 75, "EPROTO": 71, "EMSGSIZE": 90,
+    "ENOTSUP": 95, "EOPNOTSUPP": 95, "ETIMEDOUT": 110,
+}
+
+
+
+def errno_value(name: str) -> int:
+    try:
+        return ERRNO_VALUES[name]
+    except KeyError:
+        raise IdlError(f"unknown error name {name!r}: not in ERRNO_VALUES") from None
 
 
 def unquote(value: str) -> str:
@@ -133,6 +280,8 @@ class Method:
     annotations: dict[str, Any] = field(default_factory=dict)
     request_reserved: list[int] = field(default_factory=list)
     response_reserved: list[int] = field(default_factory=list)
+    concurrent: bool = False
+    errors: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -143,7 +292,20 @@ class Method:
             "annotations": self.annotations,
             "request_reserved": sorted(self.request_reserved),
             "response_reserved": sorted(self.response_reserved),
+            # Per-endpoint execution is serial by default; @concurrent marks
+            # a method whose handler permits re-entrant invocation.
+            "concurrent": self.concurrent,
+            "errors": list(self.errors),
         }
+
+
+@dataclass
+class ReservedMethod:
+    ordinal: int
+    name: str | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        return {"id": self.ordinal, "name": self.name}
 
 
 @dataclass
@@ -158,11 +320,12 @@ class Protocol:
     enums: list[dict[str, Any]]
     methods: list[Method]
     reserved: list[int] = field(default_factory=list)
+    reserved_methods: list[ReservedMethod] = field(default_factory=list)
 
     def manifest(self, source_name: str) -> dict[str, Any]:
         methods = sorted((method.to_json() for method in self.methods), key=lambda item: item["id"])
         return {
-            "format": 1,
+            "format": NAOIDL_MANIFEST_FORMAT,
             "source": source_name,
             "library": self.library,
             "protocol": self.name,
@@ -174,15 +337,25 @@ class Protocol:
             "enums": sorted(self.enums, key=lambda item: item["name"]),
             "methods": methods,
             "reserved": sorted(self.reserved),
+            "reserved_methods": sorted(
+                (entry.to_json() for entry in self.reserved_methods), key=lambda item: item["id"]
+            ),
+            # Per-protocol table of named rights referenced by this
+            # protocol's methods and capability fields.
+            "named_rights": protocol_named_rights(self),
         }
+    # Include-chain file names relative to the defining schema's directory,
+    # populated by parse_file.
+    included: list[str] = field(default_factory=list)
 
 
 IDL_GRAMMAR = r"""
-start: library_decl declaration* protocol_decl
+start: library_decl include_decl* declaration* protocol_decl?
+include_decl: "include" ESCAPED_STRING ";"
 library_decl: "library" qualified_name ";"
 ?declaration: struct_decl | enum_decl
 struct_decl: "struct" CNAME field_block ";"
-enum_decl: _enum_kind CNAME "{" enum_value* "}" ";"
+enum_decl: _enum_kind CNAME annotations "{" enum_value* "}" ";"
 _enum_kind: "enum" | "bits" | "error"
 enum_value: CNAME annotations ";"
 protocol_decl: "protocol" CNAME annotations "{" protocol_member* "}" ";"
@@ -212,10 +385,12 @@ type: PRIMITIVE -> primitive_type
     | handle_type
     | client_end_type
     | server_end_type
+    | kernel_view_type
     | CNAME -> named_type
 handle_type: "handle" "<" CNAME "," rights ["," OWNERSHIP] ">"
 client_end_type: "client_end" "<" CNAME "," rights ["," OWNERSHIP] ">"
 server_end_type: "server_end" "<" CNAME "," rights ["," OWNERSHIP] ">"
+kernel_view_type: "kernel_view" "<" CNAME "," rights ["," OWNERSHIP] ">"
 rights: CNAME ("+" CNAME)*
 qualified_name: CNAME ("." CNAME)*
 PRIMITIVE: "bool" | "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64"
@@ -270,6 +445,7 @@ class StructNode:
 class EnumNode:
     name: str
     values: list[EnumValueNode]
+    annotations: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -292,10 +468,21 @@ class ProtocolNode:
 
 
 @dataclass
+class IncludeNode:
+    path: str
+    line: int
+    column: int
+
+@dataclass
 class DocumentNode:
     library: str
     declarations: list[StructNode | EnumNode]
-    protocol: ProtocolNode
+    protocol: ProtocolNode | None
+    includes: list[IncludeNode] = field(default_factory=list)
+    # Transitive include-file provenance recorded by load_document:
+    # every resolved include target of the root document, depth-first in
+    # declaration order.
+    included: list[pathlib.Path] = field(default_factory=list)
 
 
 class AstBuilder(Transformer):
@@ -303,10 +490,22 @@ class AstBuilder(Transformer):
     def _position(meta: Any) -> tuple[int, int]:
         return meta.line, meta.column
 
+    @v_args(meta=True, inline=True)
+    def include_decl(self, meta: Any, path: Any) -> IncludeNode:
+        line, column = self._position(meta)
+        return IncludeNode(unquote(str(path)), line, column)
+
     def start(self, items: list[Any]) -> DocumentNode:
         library = items[0]
-        protocol = items[-1]
-        return DocumentNode(library, items[1:-1], protocol)
+        rest = items[1:]
+        # The trailing protocol is optional (pure fragments); only strip it
+        # when it actually is one, never the last declaration.
+        protocol = rest[-1] if rest and isinstance(rest[-1], ProtocolNode) else None
+        if protocol is not None:
+            rest = rest[:-1]
+        includes = [item for item in rest if isinstance(item, IncludeNode)]
+        declarations = [item for item in rest if not isinstance(item, IncludeNode)]
+        return DocumentNode(library, declarations, protocol, includes)
 
     def library_decl(self, items: list[Any]) -> str:
         return items[0]
@@ -319,8 +518,8 @@ class AstBuilder(Transformer):
         return StructNode(str(name), fields)
 
     @v_args(inline=True)
-    def enum_decl(self, name: Any, *values: EnumValueNode) -> EnumNode:
-        return EnumNode(str(name), list(values))
+    def enum_decl(self, name: Any, annotations: dict[str, Any], *values: EnumValueNode) -> EnumNode:
+        return EnumNode(str(name), list(values), annotations)
 
     @v_args(meta=True, inline=True)
     def protocol_decl(
@@ -442,6 +641,9 @@ class AstBuilder(Transformer):
     def server_end_type(self, items: list[Any]) -> Type:
         return self._capability_type("server_end", items)
 
+    def kernel_view_type(self, items: list[Any]) -> Type:
+        return self._capability_type("kernel_view", items)
+
     @v_args(inline=True)
     def rights(self, first: Any, *rest: Any) -> list[str]:
         return [str(first), *(str(item) for item in rest)]
@@ -485,6 +687,10 @@ def _assert_unique_ids(items: Iterable[Field | Method], kind: str) -> None:
 def _build_fields(block: FieldBlock) -> tuple[list[Field], list[int]]:
     fields: list[Field] = []
     for node in block.fields:
+        if node.name.startswith("__"):
+            raise _semantic_error(
+                f"field {node.name}: names starting with '__' are reserved for generated code", node
+            )
         _validate_type(node.type_, node)
         annotations = dict(node.annotations)
         fields.append(Field(node.name, _required_id(annotations, node, f"field {node.name}"), node.type_, annotations))
@@ -497,6 +703,19 @@ def _build_fields(block: FieldBlock) -> tuple[list[Field], list[int]]:
     return fields, sorted(reserved)
 
 
+def _validate_right_name(name: str) -> None:
+    if name not in META_RIGHTS and name not in NAMED_RIGHTS:
+        raise IdlError(
+            f"unknown right {name!r}: rights must be universal meta rights "
+            f"({', '.join(sorted(META_RIGHTS))}) or registered named rights"
+        )
+
+
+def _validate_scope_name(name: str) -> None:
+    if name != "resource" and name not in protocol_scope_registry():
+        raise IdlError(f"unknown scope {name!r}: no schema in idl/system or idl/internal declares it")
+
+
 def _validate_type(type_: Type, node: Any) -> None:
     bounds = {
         "bytes": (1, 65536),
@@ -504,7 +723,8 @@ def _validate_type(type_: Type, node: Any) -> None:
         "vector": (1, 65536),
         "array": (1, 256),
     }
-    if type_.name in {"bytes", "string", "vector", "array", "handle", "client_end", "server_end"}:
+    capability_kinds = {"handle", "client_end", "server_end", "kernel_view"}
+    if type_.name in {"bytes", "string", "vector", "array", *capability_kinds}:
         if type_.name in bounds:
             if type_.bound is None:
                 raise _semantic_error(f"{type_.name} requires an explicit bound", node)
@@ -513,6 +733,13 @@ def _validate_type(type_: Type, node: Any) -> None:
                 raise _semantic_error(f"{type_.name} bound must be in {lower}..{upper}", node)
         elif type_.scope is None:
             raise _semantic_error(f"{type_.name} requires a scope and rights", node)
+        else:
+            # Capability fields must reference a mapped scope name and known
+            # rights; unmapped names previously produced validators that
+            # silently skipped checks.
+            _validate_scope_name(type_.scope)
+            for right in type_.rights:
+                _validate_right_name(right)
     if type_.element is not None:
         _validate_type(type_.element, node)
 
@@ -523,6 +750,17 @@ def _build_struct(node: StructNode) -> dict[str, Any]:
 
 
 def _build_enum(node: EnumNode) -> dict[str, Any]:
+    decl_annotations = dict(node.annotations)
+    uapi_name = decl_annotations.pop("uapi_name", None)
+    if uapi_name is not None and (
+        not isinstance(uapi_name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", uapi_name)
+    ):
+        raise _semantic_error("@uapi_name must be a valid identifier string", node)
+    if decl_annotations:
+        raise _semantic_error(
+            f"enum {node.name}: unknown declaration annotation "
+            f"@{next(iter(decl_annotations))}", node
+        )
     values: list[dict[str, Any]] = []
     for value_node in node.values:
         annotations = dict(value_node.annotations)
@@ -531,8 +769,10 @@ def _build_enum(node: EnumNode) -> dict[str, Any]:
     ids = [value["id"] for value in values]
     if len(ids) != len(set(ids)):
         raise IdlError(f"enum {node.name} has duplicate IDs")
-    return {"name": node.name, "values": sorted(values, key=lambda item: item["id"])}
-
+    entry = {"name": node.name, "values": sorted(values, key=lambda item: item["id"])}
+    if uapi_name is not None:
+        entry["uapi_name"] = uapi_name
+    return entry
 
 def _build_protocol(document: DocumentNode) -> Protocol:
     annotations = dict(document.protocol.annotations)
@@ -550,11 +790,20 @@ def _build_protocol(document: DocumentNode) -> Protocol:
 
     methods: list[Method] = []
     reserved: list[int] = []
+    reserved_methods: list[ReservedMethod] = []
     for member in document.protocol.members:
         if isinstance(member, ReservedNode):
-            reserved.append(_required_id(dict(member.annotations), member, "reserved method"))
-            if reserved[-1] > NAOIDL_MAX_METHOD_ID:
+            member_annotations = dict(member.annotations)
+            reserved_name = member_annotations.pop("uapi_name", None)
+            if reserved_name is not None and (
+                not isinstance(reserved_name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", reserved_name)
+            ):
+                raise _semantic_error("reserved @uapi_name must be a valid identifier string", member)
+            ordinal = _required_id(member_annotations, member, "reserved method")
+            if ordinal > NAOIDL_MAX_METHOD_ID:
                 raise _semantic_error(f"method IDs must be in 1..{NAOIDL_MAX_METHOD_ID}", member)
+            reserved.append(ordinal)
+            reserved_methods.append(ReservedMethod(ordinal, reserved_name))
             continue
         request, request_reserved = _build_fields(member.request)
         response, response_reserved = _build_fields(member.response)
@@ -562,8 +811,28 @@ def _build_protocol(document: DocumentNode) -> Protocol:
         ordinal = _required_id(method_annotations, member, f"method {member.name}")
         if ordinal > NAOIDL_MAX_METHOD_ID or ordinal <= 0:
             raise _semantic_error(f"method IDs must be in 1..{NAOIDL_MAX_METHOD_ID}", member)
+        concurrent = method_annotations.pop("concurrent", False)
+        if concurrent is not True and concurrent is not False:
+            raise _semantic_error("@concurrent must be a flag annotation without a value", member)
+        declared_errors = method_annotations.pop("errors", [])
+        if isinstance(declared_errors, str):
+            declared_errors = [declared_errors]
+        if not isinstance(declared_errors, list) or not all(isinstance(item, str) for item in declared_errors):
+            raise _semantic_error("@errors expects identifiers: @errors(E1,E2,...)", member)
+        unknown_errors = [item for item in declared_errors if item not in ERRNO_VALUES]
+        if unknown_errors:
+            raise _semantic_error(
+                f"method {member.name}: unknown error name(s) {', '.join(sorted(unknown_errors))}; "
+                "extend ERRNO_VALUES in idl/naoidl.py",
+                member,
+            )
+        duplicate_rights = {item: declared_errors.count(item) for item in set(declared_errors)
+                            if declared_errors.count(item) > 1}
+        if duplicate_rights:
+            raise _semantic_error(f"method {member.name}: duplicate error(s) {', '.join(sorted(duplicate_rights))}", member)
         methods.append(
-            Method(member.name, ordinal, request, response, method_annotations, request_reserved, response_reserved)
+            Method(member.name, ordinal, request, response, method_annotations, request_reserved,
+                   response_reserved, bool(concurrent), sorted(set(declared_errors)))
         )
     _assert_unique_ids(methods, "method")
     if len(reserved) != len(set(reserved)) or any(item <= 0 for item in reserved):
@@ -574,21 +843,109 @@ def _build_protocol(document: DocumentNode) -> Protocol:
     structs = [_build_struct(node) for node in document.declarations if isinstance(node, StructNode)]
     enums = [_build_enum(node) for node in document.declarations if isinstance(node, EnumNode)]
     return Protocol(document.library, document.protocol.name, uuid.lower(), revision, features, annotations,
-                    structs, enums, methods, reserved)
+                    structs, enums, methods, reserved, reserved_methods)
+
+
+def protocol_named_rights(protocol: Protocol) -> list[dict[str, Any]]:
+    """Collect the per-protocol named-rights table from method annotations
+    and every capability field (including inside named structs)."""
+    names: set[str] = set()
+
+    def visit_type(type_json: dict[str, Any]) -> None:
+        for right in type_json.get("rights", []):
+            if right in NAMED_RIGHTS:
+                names.add(right)
+        if type_json.get("element") is not None:
+            visit_type(type_json["element"])
+
+    for method in protocol.methods:
+        configured = method.annotations.get("rights", [])
+        if isinstance(configured, str):
+            configured = [configured]
+        for right in configured:
+            if right in NAMED_RIGHTS:
+                names.add(right)
+        for direction in ("request", "response"):
+            for field_ in getattr(method, direction):
+                visit_type(field_.type.to_json())
+    for struct_ in protocol.structs:
+        for field_ in struct_["fields"]:
+            visit_type(field_["type"])
+    return [{"name": name, "bit": NAMED_RIGHTS[name]["bit"]} for name in sorted(names)]
+
+
+def _parse_text(path: pathlib.Path, source: str) -> DocumentNode:
+    try:
+        return AstBuilder().transform(IDL_PARSER.parse(source))
+    except UnexpectedInput as error:
+        raise IdlError(f"{path}: syntax error at {error.line}:{error.column}: {error}") from error
+
+
+def load_document(path: pathlib.Path, _chain: tuple[pathlib.Path, ...] = ()) -> DocumentNode:
+    """Parse one schema file, resolving `include` directives.
+
+    Includes are resolved relative to the including file and may nest.
+    Included files contribute their structs/enums only; the protocol stays
+    one-per-file (a fragment legitimately has none).  Redefinitions across
+    the merge and include cycles are hard errors.  The returned document's
+    declarations are ordered: included declarations first (in include
+    order), then the including file's own.
+    """
+    canonical = path.resolve()
+    if canonical in _chain:
+        cycle = " -> ".join(str(item) for item in (*_chain, canonical))
+        raise IdlError(f"include cycle: {cycle}")
+    document = _parse_text(path, path.read_text(encoding="utf-8"))
+    merged: dict[str, StructNode | EnumNode] = {}
+
+    def add(node: StructNode | EnumNode) -> None:
+        previous = merged.get(node.name)
+        if previous is not None:
+            raise IdlError(
+                f"{path}: redefinition of `{node.name}` (previously defined via includes or earlier declaration)"
+            )
+        merged[node.name] = node
+
+    chain: list[pathlib.Path] = []
+    for include in document.includes:
+        target = (path.parent / include.path).resolve()
+        if not target.is_file():
+            raise IdlError(
+                f"{path}:{include.line}:{include.column}: included file not found: {include.path}"
+            )
+        resolved = load_document(target, (*_chain, canonical))
+        if resolved.library != document.library:
+            raise IdlError(
+                f"{path}: included file {include.path} declares library "
+                f"`{resolved.library}`, expected `{document.library}`"
+            )
+        chain.append(target)
+        chain.extend(resolved.included)
+        for node in resolved.declarations:
+            add(node)
+    for node in document.declarations:
+        add(node)
+    return DocumentNode(document.library, list(merged.values()), document.protocol,
+                        document.includes, chain)
+
+
+def is_fragment(path: pathlib.Path) -> bool:
+    """True when a parsed schema declares no protocol (pure fragment)."""
+    return load_document(path).protocol is None
 
 
 def parse_file(path: pathlib.Path) -> Protocol:
-    source = path.read_text(encoding="utf-8")
-    try:
-        document = AstBuilder().transform(IDL_PARSER.parse(source))
-    except UnexpectedInput as error:
-        raise IdlError(f"syntax error at {error.line}:{error.column}: {error}") from error
-    return _build_protocol(document)
-
+    document = load_document(path)
+    if document.protocol is None:
+        raise IdlError(f"{path}: no protocol declaration (pure fragment)")
+    protocol = _build_protocol(document)
+    root_dir = path.resolve().parent
+    protocol.included = [os.path.relpath(item, root_dir) for item in document.included]
+    return protocol
 
 PRIMITIVE_SIZES = {"u8": 1, "u16": 2, "u32": 4, "u64": 8, "i8": 1, "i16": 2, "i32": 4, "i64": 8,
                    "f32": 4, "f64": 8}
-RESOURCE_KINDS = {"handle", "client_end", "server_end"}
+RESOURCE_KINDS = {"handle", "client_end", "server_end", "kernel_view"}
 NAOIDL_MAX_RESOURCES = 64
 
 
@@ -619,7 +976,7 @@ def type_size(type_: dict[str, Any], named_sizes: dict[str, int | None] | None =
     kind = type_["kind"]
     if kind in PRIMITIVE_SIZES:
         return PRIMITIVE_SIZES[kind]
-    if kind in ("handle", "client_end", "server_end"):
+    if kind in RESOURCE_KINDS:
         return 4  # canonical resource slot index, never a process-local handle
     if kind == "array":
         element = type_size(type_["element"], named_sizes)
@@ -663,6 +1020,21 @@ def cpp_name(value: str) -> str:
 def macro_name(value: str) -> str:
     value = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", value)
     return re.sub(r"[^A-Za-z0-9]", "_", value).upper()
+
+
+def protocol_uapi_macro(manifest: dict[str, Any]) -> str:
+    """UAPI macro stem for a protocol: @uapi_name or the protocol name."""
+    return macro_name(manifest["annotations"].get("uapi_name", manifest["protocol"]))
+
+
+def method_macro(manifest: dict[str, Any], method: dict[str, Any]) -> str:
+    """UAPI macro stem for one method: @uapi_name or the method name."""
+    return macro_name(method.get("annotations", {}).get("uapi_name", method["name"]))
+
+
+def artifact_path(output_dir: pathlib.Path, manifest: dict[str, Any], suffix: str) -> pathlib.Path:
+    """Generated-artifact filename for a protocol beside an output directory."""
+    return output_dir / f"{manifest['protocol']}{suffix}"
 
 
 def type_is_dynamic(type_: dict[str, Any], named_sizes: dict[str, int | None]) -> bool:
@@ -713,9 +1085,11 @@ def resource_metadata_validator_context(name: str, fields: list[dict[str, Any]],
             "handle": "NA_BINDING_NONE",
             "client_end": "NA_BINDING_CLIENT_END",
             "server_end": "NA_BINDING_SERVER_END",
+            "kernel_view": "NA_BINDING_KERNEL_VIEW",
         },
         "scope": disposition_scope,
         "rights": disposition_rights,
+        "protocol_rights": protocol_rights_expression,
         "cpp_name": cpp_name,
         "has_resources": any(type_has_resources(field_["type"], named_structs) for field_ in fields),
     }
@@ -748,9 +1122,16 @@ def message_context(protocol: str, method: dict[str, Any], direction: str,
     descriptor_dynamic = [field_ for field_ in dynamic if field_ not in inline_dynamic]
     if inline_dynamic and descriptor_dynamic:
         raise IdlError(f"{message_name}: inline and descriptor dynamic fields cannot be mixed")
-    first_inline = next((index for index, field_ in enumerate(fields) if field_ in inline_dynamic), len(fields))
-    if any(field_ not in inline_dynamic for field_ in fields[first_inline:]):
-        raise IdlError(f"{message_name}: inline dynamic fields must be trailing")
+    # Inline dynamic payloads always trail the fixed header, but their
+    # ordinal position among fields may interleave with fixed fields as
+    # long as the count is explicit: only a remainder-counted inline field
+    # (no @length_field) must be the final dynamic field.
+    for field_ in inline_dynamic:
+        if field_.get("annotations", {}).get("length_field") is None and field_ is not dynamic[-1]:
+            raise IdlError(
+                f"{message_name}: inline field {field_['name']} consumes the payload "
+                "remainder and must be the last field; add @length_field to interleave"
+            )
 
     # A descriptor is two little-endian u32 values (offset and count). Keep
     # the header size equal to the bytes written by the generated encoder.
@@ -796,9 +1177,7 @@ def header_context(manifest: dict[str, Any]) -> dict[str, Any]:
     guard = re.sub(r"[^A-Za-z0-9]", "_", f"NAOIDL_{manifest['library']}_{manifest['protocol']}_H").upper()
     namespace = f"{manifest['library'].replace('.', '::')}::{manifest['protocol']}"
     named_structs = {item["name"]: item for item in manifest["structs"]}
-    scope = int(manifest["annotations"].get("scope", 0))
-    if scope == 0:
-        scope = int(hashlib.sha256(manifest["uuid"].encode()).hexdigest()[:16], 16) or 1
+    scope = protocol_scope_value(manifest)
 
     named_sizes = named_type_sizes(manifest)
     structs = [struct_context(struct_, named_sizes) for struct_ in manifest["structs"]]
@@ -839,16 +1218,13 @@ def header_context(manifest: dict[str, Any]) -> dict[str, Any]:
         configured_rights = method.get("annotations", {}).get("rights", [])
         if isinstance(configured_rights, str):
             configured_rights = [configured_rights]
-        if not isinstance(configured_rights, list):
-            raise IdlError(f"method {method['name']}: rights must be identifiers")
         try:
-            right_expressions = [METHOD_RIGHTS[item] for item in configured_rights]
+            right_expressions = [NAMED_RIGHTS[item]["cpp"] for item in configured_rights]
         except KeyError as error:
-            raise IdlError(f"method {method['name']}: unknown method right {error.args[0]}") from error
+            raise IdlError(f"method {method['name']}: unknown method right {error.args[0]}") from None
         method_rights[method_id - 1] = " | ".join(["NA_PROTOCOL_RIGHT_INVOKE", *right_expressions])
         protocol_rights.update(right_expressions)
-        if method.get("annotations", {}).get("oneway_best_effort", False) or method.get("annotations", {}).get("oneway", False):
-            oneway_bitmap[(method_id - 1) // 64] |= 1 << ((method_id - 1) % 64)
+
     return {
         "guard": guard,
         "namespace": namespace,
@@ -860,6 +1236,7 @@ def header_context(manifest: dict[str, Any]) -> dict[str, Any]:
         "enums": manifest["enums"],
         "methods": manifest["methods"],
         "cpp_name": cpp_name,
+        "macro_name": macro_name,
         "type_size": type_size,
         "named_sizes": named_sizes,
         "resource_kinds": RESOURCE_KINDS,
@@ -873,34 +1250,48 @@ def header_context(manifest: dict[str, Any]) -> dict[str, Any]:
         "oneway_bitmap": oneway_bitmap,
         "method_rights": method_rights,
         "protocol_rights": " | ".join(sorted(protocol_rights)),
+        "named_rights": [
+            {"cpp": NAMED_RIGHTS[item["name"]]["cpp"], "shift": item["bit"].bit_length() - 1}
+            for item in manifest["named_rights"]
+            if item["name"] in UAPI_DEFINED_RIGHTS
+        ],
+        "errno_value": errno_value,
     }
 
 
-RUST_PROTOCOL_RIGHTS = {
-    "terminal_read": 1 << 8,
-    "terminal_write": 1 << 9,
-    "terminal_control": 1 << 10,
-    "terminal_watch": 1 << 11,
-    "terminal_admin": 1 << 12,
-}
+def resolve_method_rights(manifest: dict[str, Any]) -> tuple[list[int], set[str]]:
+    """Resolve per-method right bit masks from the shared registry.
 
-
-def rust_protocol_descriptor_context(manifest: dict[str, Any]) -> dict[str, Any]:
-    header = header_context(manifest)
-    method_rights = [0] * NAOIDL_MAX_METHOD_ID
-    protocol_rights = 1 << 0
+    Returns the required-rights mask for each of the NAOIDL_MAX_METHOD_ID
+    slots plus every referenced named right.  Unknown names are hard
+    errors; both backends resolve through this single function so their
+    descriptor tables cannot drift.
+    """
+    masks = [0] * NAOIDL_MAX_METHOD_ID
+    used: set[str] = set()
     for method in manifest["methods"]:
         configured_rights = method.get("annotations", {}).get("rights", [])
         if isinstance(configured_rights, str):
             configured_rights = [configured_rights]
-        method_rights[method["id"] - 1] = 1 << 0
+        if not isinstance(configured_rights, list):
+            raise IdlError(f"method {method['name']}: rights must be identifiers")
+        mask = 1  # NA_PROTOCOL_RIGHT_INVOKE
         for right in configured_rights:
             try:
-                value = RUST_PROTOCOL_RIGHTS[right]
-            except KeyError as error:
-                raise IdlError(f"method {method['name']}: unknown method right {error.args[0]}") from error
-            method_rights[method["id"] - 1] |= value
-            protocol_rights |= value
+                entry = NAMED_RIGHTS[right]
+            except KeyError:
+                raise IdlError(f"method {method['name']}: unknown method right {right}") from None
+            used.add(right)
+            mask |= entry["bit"]
+        masks[int(method["id"]) - 1] = mask
+    return masks, used
+
+def rust_protocol_descriptor_context(manifest: dict[str, Any]) -> dict[str, Any]:
+    header = header_context(manifest)
+    method_rights, used = resolve_method_rights(manifest)
+    protocol_rights = 1 << 0
+    for right in used:
+        protocol_rights |= NAMED_RIGHTS[right]["bit"]
     return {
         "protocol_flags": header["protocol_flags"],
         "protocol_features": header["features"],
@@ -937,27 +1328,50 @@ def generate_resource_metadata_validator(name: str, fields: list[dict[str, Any]]
 
 
 def disposition_scope(scope: str | None) -> str | None:
-    return {
-        "stream": "NA_SCOPE_STREAM", "file": "NA_SCOPE_FILE", "directory": "NA_SCOPE_DIRECTORY",
-        "tty_control": "NA_SCOPE_TTY_CONTROL", "pty_admin": "NA_SCOPE_PTY_ADMIN", "test_echo": "NA_SCOPE_TEST_ECHO",
-        "memory_object": "NA_SCOPE_MEMORY_OBJECT", "shared_ring": "NA_SCOPE_SHARED_RING",
-        "service_directory": "NA_SCOPE_SERVICE_DIRECTORY",
-        "terminal_manager": "NA_SCOPE_TERMINAL_MANAGER",
-        "terminal_master": "NA_SCOPE_TERMINAL_MASTER",
-        "terminal_slave": "NA_SCOPE_TERMINAL_SLAVE",
-        "terminal_job_control": "NA_SCOPE_TERMINAL_JOB_CONTROL",
-        "terminal_driver_control": "NA_SCOPE_TERMINAL_DRIVER_CONTROL",
-        "terminal_driver_factory": "NA_SCOPE_TERMINAL_DRIVER_FACTORY",
-        "input_event_source": "NA_SCOPE_INPUT_EVENT_SOURCE",
-    }.get(scope)
+    """Resolve a capability scope name to its C++ macro expression.
+
+    Returns None only for the documented generic-resource wildcard
+    (`handle<resource, ...>`): the generated validators deliberately omit
+    exact scope matching for it.  Unmapped names are hard errors -- they
+    used to silently produce validators that skipped the scope check.
+    """
+    if scope is None or scope == "resource":
+        return None
+    try:
+        return protocol_scope_registry()[scope][0]
+    except KeyError:
+        raise IdlError(f"unknown scope {scope!r}: no schema declares it") from None
 
 
 def disposition_rights(rights: list[str]) -> str | None:
-    values = {
-        "duplicate": "NA_RIGHT_DUPLICATE", "transfer": "NA_RIGHT_TRANSFER", "wait": "NA_RIGHT_WAIT",
-        "inspect": "NA_RIGHT_INSPECT",
-    }
-    known = [values[item] for item in rights if item in values]
+    """C++ expression of the meta-right subset declared on a field."""
+    known = []
+    for item in rights:
+        if item in META_RIGHTS:
+            known.append(META_RIGHTS[item]["cpp"])
+        elif item not in NAMED_RIGHTS:
+            raise IdlError(f"unknown right {item!r} in resource disposition")
+    return " | ".join(known) if known else None
+
+
+def protocol_rights_expression(rights: list[str], cpp: bool = True) -> str | None:
+    """Expression over the named-protocol-rights subset of a declaration.
+
+    Unknown names are hard errors; both backends resolve through the same
+    NAMED_RIGHTS registry so neither can drift.
+    """
+    known = []
+    for item in rights:
+        if item in NAMED_RIGHTS:
+            entry = NAMED_RIGHTS[item]
+            if cpp:
+                known.append(entry["cpp"])
+            elif entry["rust"] is not None:
+                known.append(entry["rust"])
+            else:
+                known.append(f"(1 << {entry['bit'].bit_length() - 1})")
+        elif item not in META_RIGHTS:
+            raise IdlError(f"unknown right {item!r} in resource disposition")
     return " | ".join(known) if known else None
 
 
@@ -1023,35 +1437,41 @@ def rust_module_name(protocol: str) -> str:
 
 
 def rust_disposition_scope(scope: str | None) -> int:
-    return {
-        "stream": 1,
-        "file": 2,
-        "directory": 3,
-        "tty_control": 4,
-        "pty_admin": 5,
-        "test_echo": 100,
-        "memory_object": 7,
-        "shared_ring": 8,
-        "service_directory": 10,
-        "terminal_manager": 5,
-        "terminal_master": 6,
-        "terminal_slave": 11,
-        "terminal_job_control": 12,
-        "terminal_driver_control": 13,
-        "terminal_driver_factory": 14,
-        "input_event_source": 15,
-    }.get(scope, 0)
+    """Resolve a capability scope name to its numeric value.
+
+    The documented generic-resource wildcard `handle<resource, ...>`
+    resolves to 0, which the Rust runtime treats as "any scope".  Unmapped
+    names are hard errors instead of silently collapsing to 0.
+    """
+    if scope is None or scope == "resource":
+        return 0
+    try:
+        return protocol_scope_registry()[scope][1]
+    except KeyError:
+        raise IdlError(f"unknown scope {scope!r}: no schema declares it") from None
 
 
 def rust_disposition_rights(rights: list[str]) -> str:
-    values = {
-        "duplicate": "sys::RIGHT_DUPLICATE",
-        "transfer": "sys::RIGHT_TRANSFER",
-        "wait": "sys::RIGHT_WAIT",
-        "inspect": "sys::RIGHT_INSPECT",
-    }
-    known = [values[item] for item in rights if item in values]
+    """Resolve the meta-right subset carried by a resource disposition.
+
+    Protocol rights live in the received handle metadata and are checked
+    after transfer; ``na_resource_disposition_t.rights`` can only attenuate
+    the universal meta-rights subset.
+    """
+    known = []
+    for item in rights:
+        if item in META_RIGHTS:
+            known.append(META_RIGHTS[item]["rust"])
+        elif item in NAMED_RIGHTS:
+            continue
+        else:
+            raise IdlError(f"unknown right {item!r} in resource disposition")
     return " | ".join(known) if known else "0"
+
+
+def rust_protocol_rights(rights: list[str]) -> str:
+    """Resolve the named protocol-right subset for received-resource checks."""
+    return protocol_rights_expression(rights, cpp=False) or "0"
 
 
 def rust_resource_binding(kind: str) -> str:
@@ -1059,7 +1479,29 @@ def rust_resource_binding(kind: str) -> str:
         "handle": "sys::BINDING_NONE",
         "client_end": "sys::BINDING_CLIENT_END",
         "server_end": "sys::BINDING_SERVER_END",
+        "kernel_view": "sys::BINDING_KERNEL_VIEW",
     }[kind]
+
+
+def rust_transport_binding(kind: str) -> int:
+    return {
+        "handle": 0,
+        "client_end": 2,
+        "server_end": 3,
+        "kernel_view": 1,
+    }[kind]
+
+
+def rust_transport_rights(rights: list[str]) -> int:
+    value = 0
+    for item in rights:
+        if item in META_RIGHTS:
+            value |= META_RIGHTS[item]["bit"]
+        elif item in NAMED_RIGHTS:
+            value |= NAMED_RIGHTS[item]["bit"]
+        else:
+            raise IdlError(f"unknown right {item!r} in transport resource validator")
+    return value
 
 
 def rust_type(type_: dict[str, Any], named_structs: dict[str, dict[str, Any]], lifetime: str = "'a") -> str:
@@ -1102,9 +1544,7 @@ def rust_binding_context(manifest: dict[str, Any]) -> dict[str, Any]:
     named_structs = {item["name"]: item for item in manifest["structs"]}
     named_structs.update({item["name"]: item for item in manifest["enums"]})
     named_sizes = named_type_sizes(manifest)
-    scope = int(manifest["annotations"].get("scope", 0))
-    if scope == 0:
-        scope = int(hashlib.sha256(manifest["uuid"].encode()).hexdigest()[:16], 16) or 1
+    scope = protocol_scope_value(manifest)
     methods = []
     for method in manifest["methods"]:
         request = rust_message_context(message_context(manifest["protocol"], method, "request", named_sizes), named_structs)
@@ -1114,6 +1554,8 @@ def rust_binding_context(manifest: dict[str, Any]) -> dict[str, Any]:
             "macro_name": macro_name(method["name"]),
             "id": method["id"],
             "oneway": bool(method.get("annotations", {}).get("oneway_best_effort", False) or method.get("annotations", {}).get("oneway", False)),
+            "errors": list(method.get("errors", [])),
+            "concurrent": bool(method.get("concurrent", False)),
             "request": request,
             "response": response,
             "request_resources": sum(resource_bound(field_["type"], named_structs) for field_ in method["request"]),
@@ -1139,7 +1581,11 @@ def rust_binding_context(manifest: dict[str, Any]) -> dict[str, Any]:
         "rust_type": rust_type,
         "rust_disposition_scope": rust_disposition_scope,
         "rust_disposition_rights": rust_disposition_rights,
+        "rust_protocol_rights": rust_protocol_rights,
         "rust_resource_binding": rust_resource_binding,
+        "rust_transport_binding": rust_transport_binding,
+        "rust_transport_rights": rust_transport_rights,
+        "errno_value": errno_value,
         "type_has_resources": lambda type_: type_has_resources(type_, named_structs),
         "has_alloc": any(
             field_["type"]["kind"] == "vector"
@@ -1185,6 +1631,10 @@ def manifest_for(path: pathlib.Path) -> dict[str, Any]:
         method["response_layout"] = layout_fields(method["response"], named_sizes)
     encoded = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
     manifest["schema_hash"] = hashlib.sha256(encoded).hexdigest()
+    # Provenance is recorded after hashing so the schema hash stays a pure
+    # function of wire-visible declarations; moving an include between files
+    # never changes a frozen ABI hash.
+    manifest["included"] = list(protocol.included)
     return manifest
 
 
@@ -1193,145 +1643,45 @@ def write_json(path: pathlib.Path, value: Any) -> None:
     path.write_text(f"{json.dumps(value, indent=2, sort_keys=True)}\n", encoding="utf-8")
 
 
-def compare_type(old: dict[str, Any], new: dict[str, Any], where: str, errors: list[str]) -> None:
-    if old.get("kind") != new.get("kind"):
-        errors.append(f"{where}: type changed")
-        return
-    kind = old.get("kind")
-    if kind in ("bytes", "string", "vector", "array"):
-        old_bound = old.get("bound")
-        new_bound = new.get("bound")
-        if old_bound != new_bound and (new_bound is None or old_bound is None or new_bound < old_bound):
-            errors.append(f"{where}: bound shrank")
-        if kind in ("vector", "array"):
-            compare_type(old["element"], new["element"], f"{where} element", errors)
-    for key in ("scope", "rights", "ownership"):
-        if old.get(key) != new.get(key):
-            errors.append(f"{where}: {key} changed")
-
-
-def check_compatibility(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
-    errors: list[str] = []
-    for key in ("library", "protocol"):
-        if old.get(key) != new.get(key):
-            errors.append(f"{key}: identity changed")
-    # Compatibility is defined within one UUID lineage. A new UUID is the
-    # required migration path for a deliberately incompatible replacement;
-    # do not compare its revision or wire shape to the previous lineage.
-    if old.get("uuid") != new.get("uuid"):
-        return errors
-    if new.get("revision", 0) < old.get("revision", 0):
-        errors.append("revision: decreased")
-    if (int(new.get("features", 0)) & int(old.get("features", 0))) != int(old.get("features", 0)):
-        errors.append("features: previously advertised feature removed")
-    old_reserved = set(old.get("reserved", []))
-    new_reserved = set(new.get("reserved", []))
-    if not old_reserved.issubset(new_reserved):
-        errors.append("reserved IDs: an old reserved ID was released")
-    old_methods = {item["id"]: item for item in old.get("methods", [])}
-    new_methods = {item["id"]: item for item in new.get("methods", [])}
-    for ordinal, previous in old_methods.items():
-        current = new_methods.get(ordinal)
-        if current is None:
-            errors.append(f"method @{ordinal}: removed without reserve")
-            continue
-        if previous["name"] != current["name"]:
-            errors.append(f"method @{ordinal}: name changed")
-        if previous.get("annotations", {}) != current.get("annotations", {}):
-            errors.append(f"method @{ordinal}: annotations changed")
-        for direction in ("request", "response"):
-            old_fields = {item["id"]: item for item in previous.get(direction, [])}
-            new_fields = {item["id"]: item for item in current.get(direction, [])}
-            old_direction_reserved = set(previous.get(f"{direction}_reserved", []))
-            new_direction_reserved = set(current.get(f"{direction}_reserved", []))
-            if not old_direction_reserved.issubset(new_direction_reserved):
-                errors.append(f"method @{ordinal} {direction}: an old reserved ID was released")
-            for field_id, old_field in old_fields.items():
-                new_field = new_fields.get(field_id)
-                if new_field is None:
-                    if field_id not in new_direction_reserved:
-                        errors.append(f"method @{ordinal} {direction} field @{field_id}: removed without reserve")
-                    continue
-                if old_field["name"] != new_field["name"]:
-                    errors.append(f"method @{ordinal} {direction} field @{field_id}: name changed")
-                compare_type(old_field["type"], new_field["type"], f"method @{ordinal} {direction} field @{field_id}", errors)
-            for field_id, new_field in new_fields.items():
-                if field_id not in old_fields and not (
-                    direction == "response" or current.get("annotations", {}).get("extensible") or
-                    new_field.get("annotations", {}).get("optional")
-                ):
-                    errors.append(f"method @{ordinal} {direction} field @{field_id}: required field added")
-    old_structs = {item["name"]: item for item in old.get("structs", [])}
-    new_structs = {item["name"]: item for item in new.get("structs", [])}
-    for name, previous in old_structs.items():
-        current = new_structs.get(name)
-        if current is None:
-            errors.append(f"struct {name}: removed")
-            continue
-        old_fields = {item["id"]: item for item in previous.get("fields", [])}
-        new_fields = {item["id"]: item for item in current.get("fields", [])}
-        old_struct_reserved = set(previous.get("reserved", []))
-        new_struct_reserved = set(current.get("reserved", []))
-        if not old_struct_reserved.issubset(new_struct_reserved):
-            errors.append(f"struct {name}: an old reserved ID was released")
-        for field_id, old_field in old_fields.items():
-            new_field = new_fields.get(field_id)
-            if new_field is None:
-                if field_id not in new_struct_reserved:
-                    errors.append(f"struct {name} field @{field_id}: removed without reserve")
-                continue
-            if old_field["name"] != new_field["name"]:
-                errors.append(f"struct {name} field @{field_id}: name changed")
-            compare_type(old_field["type"], new_field["type"], f"struct {name} field @{field_id}", errors)
-    old_enums = {item["name"]: item for item in old.get("enums", [])}
-    new_enums = {item["name"]: item for item in new.get("enums", [])}
-    for name, previous in old_enums.items():
-        current = new_enums.get(name)
-        if current is None:
-            errors.append(f"enum {name}: removed")
-            continue
-        old_values = {item["id"]: item for item in previous.get("values", [])}
-        new_values = {item["id"]: item for item in current.get("values", [])}
-        for value_id, old_value in old_values.items():
-            new_value = new_values.get(value_id)
-            if new_value is None or new_value["name"] != old_value["name"]:
-                errors.append(f"enum {name} value @{value_id}: removed or renamed")
-    return errors
-
-
 def command_generate(args: argparse.Namespace) -> int:
-    manifest = manifest_for(pathlib.Path(args.input))
+    input_path = pathlib.Path(args.input)
+    if is_fragment(input_path):
+        print(f"naoidl: skipping pure fragment {input_path}", file=sys.stderr)
+        return 0
+    manifest = manifest_for(input_path)
     output = pathlib.Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
-    write_json(output / f"{manifest['protocol']}.abi.json", manifest)
+    write_json(artifact_path(output, manifest, ".abi.json"), manifest)
     header = generate_header(manifest)
-    (output / f"{manifest['protocol']}.hpp").write_text(header, encoding="utf-8")
-    (output / f"{manifest['protocol']}_types.hpp").write_text(header, encoding="utf-8")
-    (output / f"{manifest['protocol']}_client.hpp").write_text(generate_client_binding(manifest), encoding="utf-8")
-    (output / f"{manifest['protocol']}_server.hpp").write_text(generate_server_binding(manifest), encoding="utf-8")
-    uapi_name = macro_name(manifest["annotations"].get("uapi_name", manifest["protocol"]))
-    scope_name = macro_name(manifest["annotations"].get("scope_name", uapi_name))
-    scope = int(manifest["annotations"].get("scope", 0))
-    if scope == 0:
-        scope = int(hashlib.sha256(manifest["uuid"].encode()).hexdigest()[:16], 16) or 1
+    artifact_path(output, manifest, ".hpp").write_text(header, encoding="utf-8")
+    artifact_path(output, manifest, "_types.hpp").write_text(header, encoding="utf-8")
+    artifact_path(output, manifest, "_client.hpp").write_text(generate_client_binding(manifest), encoding="utf-8")
+    artifact_path(output, manifest, "_server.hpp").write_text(generate_server_binding(manifest), encoding="utf-8")
+    uapi_macro = protocol_uapi_macro(manifest)
+    scope = protocol_scope_value(manifest)
     uapi = render_template(
         "uapi.h.htt",
         protocol_macro=cpp_name(manifest["protocol"]).upper(),
-        scope_macro=scope_name,
+        scope_macro=macro_name(manifest["annotations"].get("scope_name", uapi_macro)),
         scope=scope,
         revision=manifest["revision"],
         method_count=max((item["id"] for item in manifest["methods"]), default=0),
         methods=[
             {
-                "uapi_macro": uapi_name,
-                "name": macro_name(method.get("annotations", {}).get("uapi_name", method["name"])),
+                "uapi_macro": uapi_macro,
+                "name": method_macro(manifest, method),
                 "id": method["id"],
             }
             for method in manifest["methods"]
         ],
+        reserved_methods=[
+            {"name": macro_name(entry["name"]), "id": entry["id"]}
+            for entry in manifest.get("reserved_methods", [])
+            if entry.get("name")
+        ],
     )
-    (output / f"{manifest['protocol']}_uapi.h").write_text(uapi, encoding="utf-8")
-    write_json(output / f"{manifest['protocol']}_metadata.json", {
+    artifact_path(output, manifest, "_uapi.h").write_text(uapi, encoding="utf-8")
+    write_json(artifact_path(output, manifest, "_metadata.json"), {
         "uuid": manifest["uuid"], "revision": manifest["revision"], "features": manifest["features"],
         "scope": scope,
         "max_resources": max((max(
@@ -1340,16 +1690,29 @@ def command_generate(args: argparse.Namespace) -> int:
             sum(resource_bound(field_["type"], {item["name"]: item for item in manifest["structs"]})
                 for field_ in item["response"]),
         ) for item in manifest["methods"]), default=0),
-        "methods": [{"id": item["id"], "name": item["name"], "annotations": item["annotations"]} for item in manifest["methods"]],
+        "methods": [
+            {
+                "id": item["id"],
+                "name": item["name"],
+                "annotations": item["annotations"],
+                "concurrent": item.get("concurrent", False),
+                "errors": item.get("errors", []),
+            }
+            for item in manifest["methods"]
+        ],
     })
     return 0
 
 
 def command_generate_rust(args: argparse.Namespace) -> int:
-    manifest = manifest_for(pathlib.Path(args.input))
+    input_path = pathlib.Path(args.input)
+    if is_fragment(input_path):
+        print(f"naoidl: skipping pure fragment {input_path}", file=sys.stderr)
+        return 0
+    manifest = manifest_for(input_path)
     output = pathlib.Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
-    write_json(output / f"{manifest['protocol']}.abi.json", manifest)
+    write_json(artifact_path(output, manifest, ".abi.json"), manifest)
     module_name = rust_module_name(manifest["protocol"])
     (output / f"{module_name}.rs").write_text(generate_rust_binding(manifest), encoding="utf-8")
     return 0
@@ -1358,38 +1721,106 @@ def command_generate_rust(args: argparse.Namespace) -> int:
 def command_generate_rust_index(args: argparse.Namespace) -> int:
     output = pathlib.Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(generate_rust_index([pathlib.Path(path) for path in args.inputs]), encoding="utf-8")
+    output.write_text(generate_rust_index(
+        [pathlib.Path(path) for path in args.inputs if not is_fragment(pathlib.Path(path))]),
+        encoding="utf-8")
     return 0
 
 
 def command_generate_index(args: argparse.Namespace) -> int:
     source_dir = pathlib.Path(args.input)
-    manifests = [manifest_for(path) for path in sorted(source_dir.glob("*.naidl"))]
+    manifests = [manifest_for(path) for path in sorted(source_dir.glob("*.naidl"))
+                 if not is_fragment(path)]
     protocols: list[dict[str, Any]] = []
     for manifest in manifests:
         protocol = manifest["protocol"]
-        uapi_name = macro_name(manifest["annotations"].get("uapi_name", protocol))
-        scope_name = macro_name(manifest["annotations"].get("scope_name", uapi_name))
+        uapi_macro = protocol_uapi_macro(manifest)
         protocols.append({
             "name": protocol,
-            "scope_macro": scope_name,
+            "scope_macro": macro_name(manifest["annotations"].get("scope_name", uapi_macro)),
             "methods": [
                 {
                     "name": (
-                        macro_name(method.get("annotations", {}).get("uapi_name", method["name"]))
+                        method_macro(manifest, method)
                         if "uapi_name" in method.get("annotations", {})
-                        else f"{uapi_name}_{macro_name(method.get('annotations', {}).get('uapi_name', method['name']))}"
+                        else f"{uapi_macro}_{macro_name(method['name'])}"
                     ),
-                    "uapi_macro": uapi_name,
-                    "method_macro": macro_name(method.get("annotations", {}).get("uapi_name", method["name"])),
+                    "uapi_macro": uapi_macro,
+                    "method_macro": method_macro(manifest, method),
                 }
                 for method in manifest["methods"]
+            ],
+            "reserved_methods": [
+                {"name": macro_name(entry["name"]), "id": entry["id"]}
+                for entry in manifest.get("reserved_methods", [])
+                if entry.get("name")
             ],
         })
     output = pathlib.Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(render_template("index.h.htt", protocols=protocols), encoding="utf-8")
+    # The include subdirectory also derives the header guard so a system
+    # index and an internal index can coexist in one translation unit.
+    include_subdir = getattr(args, "include_subdir", None) or "system"
+    index_guard = f"NAOS_{include_subdir.upper()}_UAPI_H"
+    output.write_text(render_template(
+        "index.h.htt",
+        protocols=protocols,
+        include_subdir=include_subdir,
+        index_guard=index_guard,
+    ), encoding="utf-8")
     return 0
+
+
+def protocol_scope_value(manifest: dict[str, Any]) -> int:
+    scope = int(manifest.get("annotations", {}).get("scope", 0))
+    if scope == 0:
+        scope = int(hashlib.sha256(manifest["uuid"].encode()).hexdigest()[:16], 16) or 1
+    return scope
+
+
+def find_collisions(manifests: list[dict[str, Any]]) -> list[str]:
+    """Reject duplicate protocol UUIDs and duplicate scope numbers across a
+    set of schemas.  Scope numbers are global: two protocols sharing one
+    would let capability metadata validation pass for the wrong object.
+    The schema-derived scope registry seeds the check with every other
+    tree schema, so a collision against a directory outside the checked
+    set (e.g. internal vs system under generate-system) is caught too."""
+    errors: list[str] = []
+    uuids: dict[str, str] = {}
+    scopes: dict[int, str] = {}
+    registry = protocol_scope_registry()
+    checked = {rust_module_name(manifest["protocol"]) for manifest in manifests}
+    external_scopes = {value: key for key, value in registry.items() if key not in checked}
+    for manifest in manifests:
+        name = manifest["protocol"]
+        previous = uuids.get(manifest["uuid"])
+        if previous is not None:
+            errors.append(f"{name}: duplicate UUID {manifest['uuid']} (also {previous})")
+        else:
+            uuids[manifest["uuid"]] = name
+        scope = protocol_scope_value(manifest)
+        previous_scope = scopes.get(scope) or external_scopes.get(scope)
+        if previous_scope is not None:
+            errors.append(f"{name}: duplicate scope number {scope} (also {previous_scope})")
+        else:
+            scopes[scope] = name
+    return errors
+
+
+def command_check_collisions(args: argparse.Namespace) -> int:
+    sources: list[pathlib.Path] = []
+    for entry in args.inputs:
+        path = pathlib.Path(entry)
+        if path.is_dir():
+            sources.extend(sorted(path.glob("*.naidl")))
+        else:
+            sources.append(path)
+    validate_uapi_right_coverage()
+    manifests = [manifest_for(source) for source in sources if not is_fragment(source)]
+    errors = find_collisions(manifests)
+    for error in errors:
+        print(f"collision: {error}", file=sys.stderr)
+    return 1 if errors else 0
 
 
 def command_generate_system(args: argparse.Namespace) -> int:
@@ -1397,7 +1828,10 @@ def command_generate_system(args: argparse.Namespace) -> int:
     output_dir = pathlib.Path(args.output)
     index = pathlib.Path(args.index)
     output_dir.mkdir(parents=True, exist_ok=True)
-    for source in sorted(source_dir.glob("*.naidl")):
+    collision_status = command_check_collisions(argparse.Namespace(inputs=[str(source_dir)]))
+    if collision_status != 0:
+        return collision_status
+    for source in (path for path in sorted(source_dir.glob("*.naidl")) if not is_fragment(path)):
         status = command_test(argparse.Namespace(input=str(source)))
         if status != 0:
             return status
@@ -1406,38 +1840,6 @@ def command_generate_system(args: argparse.Namespace) -> int:
     if args.stamp is not None:
         pathlib.Path(args.stamp).parent.mkdir(parents=True, exist_ok=True)
         pathlib.Path(args.stamp).write_text("generated\n", encoding="utf-8")
-    return 0
-
-
-def command_check_system(args: argparse.Namespace) -> int:
-    source_dir = pathlib.Path(args.input)
-    baseline_dir = pathlib.Path(args.baseline)
-    status = 0
-    for source in sorted(source_dir.glob("*.naidl")):
-        new = manifest_for(source)
-        baseline = baseline_dir / f"{new['protocol']}.abi.json"
-        if not baseline.exists():
-            if not args.allow_missing:
-                print(f"missing ABI baseline: {baseline}", file=sys.stderr)
-                status = 1
-            continue
-        old = json.loads(baseline.read_text(encoding="utf-8"))
-        errors = check_compatibility(old, new)
-        for error in errors:
-            print(f"{source.name}: incompatible: {error}", file=sys.stderr)
-        if errors:
-            status = 1
-    return status
-
-
-def command_check(args: argparse.Namespace) -> int:
-    old = json.loads(pathlib.Path(args.old).read_text(encoding="utf-8"))
-    new = manifest_for(pathlib.Path(args.new)) if args.new.endswith(".naidl") else json.loads(pathlib.Path(args.new).read_text(encoding="utf-8"))
-    errors = check_compatibility(old, new)
-    if errors:
-        for error in errors:
-            print(f"incompatible: {error}", file=sys.stderr)
-        return 1
     return 0
 
 
@@ -1472,22 +1874,17 @@ def main() -> int:
     generate_index = subparsers.add_parser("generate-index")
     generate_index.add_argument("input")
     generate_index.add_argument("output")
+    generate_index.add_argument("--include-subdir", default="system")
     generate_index.set_defaults(function=command_generate_index)
+    check_collisions = subparsers.add_parser("check-collisions")
+    check_collisions.add_argument("inputs", nargs="+")
+    check_collisions.set_defaults(function=command_check_collisions)
     generate_system = subparsers.add_parser("generate-system")
     generate_system.add_argument("input")
     generate_system.add_argument("output")
     generate_system.add_argument("index")
     generate_system.add_argument("stamp", nargs="?")
     generate_system.set_defaults(function=command_generate_system)
-    check_system = subparsers.add_parser("check-system")
-    check_system.add_argument("input")
-    check_system.add_argument("baseline")
-    check_system.add_argument("--allow-missing", action="store_true")
-    check_system.set_defaults(function=command_check_system)
-    check = subparsers.add_parser("check")
-    check.add_argument("old")
-    check.add_argument("new")
-    check.set_defaults(function=command_check)
     test = subparsers.add_parser("test")
     test.add_argument("input")
     test.set_defaults(function=command_test)

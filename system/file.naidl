@@ -1,46 +1,38 @@
 library naos.system;
 
-struct Stat {
-    u64 device @id(1);
-    u64 inode @id(2);
-    u64 links @id(3);
-    u32 mode @id(4);
-    u32 uid @id(5);
-    u32 gid @id(6);
-    u32 padding @id(7);
-    u64 device_id @id(8);
-    i64 size @id(9);
-    i64 block_size @id(10);
-    i64 blocks @id(11);
-    i64 access_seconds @id(12);
-    i64 access_nanoseconds @id(13);
-    i64 modify_seconds @id(14);
-    i64 modify_nanoseconds @id(15);
-    i64 change_seconds @id(16);
-    i64 change_nanoseconds @id(17);
-    i64 unused0 @id(18);
-    i64 unused1 @id(19);
-    i64 unused2 @id(20);
-};
+// POSIX stat wire shape shared with Directory via idl/system/fragments/stat.naidl.
+include "fragments/stat.naidl";
+
 
 struct IOVLayout {
     u64 segment_count @id(1);
     array<u64, 16> lengths @id(2);
 };
 
-protocol File @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1002") @revision(3) @features(0) @scope(2) @uapi_name("FILE") {
+// Revision 5 moves every variable-size file payload out of the control
+// message (USERSPACE_FILESYSTEM_ADR §5.6.2: at most 4 KiB may travel
+// inline, everything larger must be a bulk region). Each migrated method
+// receives a bounded MemoryView capability and reports the actual byte count
+// in the reply, so the data never enters the Invocation envelope. `size` is
+// the requested transfer size and must fit inside the transferred view.
+//
+// The bulk reference is mandatory at this revision; a request that omits
+// it cannot express the operation and is rejected. No inline fallback path
+// exists.
+protocol File @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1002") @revision(6) @features(0) @scope(2) @uapi_name("FILE") {
     method pread @id(1) @max_bytes(65536) {
         i64 offset @id(1);
         u64 size @id(2);
         u64 flags @id(3);
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(4);
     } -> {
-        bytes<65536> data @id(1) @inline;
+        u64 count @id(1);
     };
     method pwrite @id(2) @max_bytes(65536) {
         i64 offset @id(1);
         u64 size @id(2);
         u64 flags @id(3);
-        bytes<65536> data @id(4) @inline @length_field("size");
+        handle<memory_object, memory_object_read + memory_object_map + transfer, duplicate> buffer @id(4);
     } -> {
         u64 count @id(1);
     };
@@ -67,23 +59,26 @@ protocol File @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1002") @revision(3) @featur
     method set_flags @id(9) {
         u64 flags @id(1);
     } ->;
+    // The ioctl argument buffer is a single in/out MemoryView. The argument
+    // starts at view offset zero, so one capability covers both directions.
     method device_control @id(10) @max_bytes(65536) {
         u64 request @id(1);
         u64 argument_size @id(2);
-        bytes<65536> argument @id(3) @inline @length_field("argument_size");
+        handle<memory_object, memory_object_read + memory_object_write + memory_object_map + transfer, duplicate> buffer @id(3);
     } -> {
-        bytes<65536> result @id(1) @inline;
+        u64 result_size @id(1);
     };
     method read @id(11) @max_bytes(65536) {
         u64 size @id(1);
         u64 flags @id(2);
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(3);
     } -> {
-        bytes<65536> data @id(1) @inline;
+        u64 count @id(1);
     };
     method write @id(12) @max_bytes(65536) {
         u64 size @id(1);
         u64 flags @id(2);
-        bytes<65536> data @id(3) @inline @length_field("size");
+        handle<memory_object, memory_object_read + memory_object_map + transfer, duplicate> buffer @id(3);
     } -> {
         u64 count @id(1);
     };
@@ -92,15 +87,16 @@ protocol File @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1002") @revision(3) @featur
         IOVLayout layout @id(2);
         u64 size @id(3);
         u64 flags @id(4);
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(5);
     } -> {
-        bytes<65536> data @id(1) @inline;
+        u64 count @id(1);
     };
     method pwritev @id(14) @max_bytes(65536) {
         i64 offset @id(1);
         IOVLayout layout @id(2);
         u64 size @id(3);
         u64 flags @id(4);
-        bytes<65536> data @id(5) @inline @length_field("size");
+        handle<memory_object, memory_object_read + memory_object_map + transfer, duplicate> buffer @id(5);
     } -> {
         u64 count @id(1);
     };
@@ -108,15 +104,30 @@ protocol File @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1002") @revision(3) @featur
         IOVLayout layout @id(1);
         u64 size @id(2);
         u64 flags @id(3);
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(4);
     } -> {
-        bytes<65536> data @id(1) @inline;
+        u64 count @id(1);
     };
     method writev @id(16) @max_bytes(65536) {
         IOVLayout layout @id(1);
         u64 size @id(2);
         u64 flags @id(3);
-        bytes<65536> data @id(4) @inline @length_field("size");
+        handle<memory_object, memory_object_read + memory_object_map + transfer, duplicate> buffer @id(4);
     } -> {
         u64 count @id(1);
+    };
+    // Frozen as revision 4 / @id(17) (USERSPACE_FILESYSTEM_ADR §5.3 item 1).
+    // Regular files only -- a directory handle fails with EISDIR.  Files
+    // larger than NA_MEMORY_OBJECT_MAX_BYTES are refused with EFBIG.  The
+    // returned MemoryObject is an immutable read-only snapshot taken at
+    // the admission linearization point; concurrent writes/truncates land
+    // entirely before or after it, and later writes never affect the
+    // object.  generation identifies the snapshot version for diagnostics.
+    // No new named right: materialize rides the same INVOKE-only surface
+    // as the existing read/write methods.
+    method materialize @id(17) @errors(EISDIR, EFBIG) -> {
+        handle<memory_object, transfer, move> object @id(1);
+        u64 length @id(2);
+        u64 generation @id(3);
     };
 };
