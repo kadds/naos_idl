@@ -104,6 +104,7 @@ NAMED_RIGHTS = {
     "process_inspect": {"cpp": "NA_PROCESS_RIGHT_INSPECT", "rust": None, "bit": 1 << 1},
     "process_job_control": {"cpp": "NA_PROCESS_RIGHT_JOB_CONTROL", "rust": None, "bit": 1 << 2},
     "process_start": {"cpp": "NA_PROCESS_RIGHT_START", "rust": None, "bit": 1 << 3},
+    "system_status_inspect": {"cpp": "NA_SYSTEM_STATUS_RIGHT_INSPECT", "rust": None, "bit": 1 << 27},
     # Directional memory-object permissions: resource fields distinguish
     # read-only buffers from writable ones through these names.
     "memory_object_read": {"cpp": "NA_MEMORY_RIGHT_READ", "rust": None, "bit": 1 << 0},
@@ -139,6 +140,7 @@ UAPI_DEFINED_RIGHTS = frozenset({
     "namespace_route", "mount_control",
     "block_factory_inspect", "block_factory_acquire",
     "mount_ticket_control", "mutation_ticket_control",
+    "system_status_inspect",
 })
 
 def validate_uapi_right_coverage() -> None:
@@ -1536,6 +1538,10 @@ def rust_message_context(message: dict[str, Any], named_structs: dict[str, dict[
     result["lifetime"] = "'a" if any(field_["type"]["kind"] in {"bytes", "string"} for field_ in dynamic) else ""
     result["has_resources"] = any(resource_bound(field_["type"], named_structs) for field_ in result["fields"])
     result["resource_count"] = sum(resource_bound(field_["type"], named_structs) for field_ in result["fields"])
+    result["resource_count_dynamic"] = any(
+        field_["type"]["kind"] == "vector" and type_has_resources(field_["type"]["element"], named_structs)
+        for field_ in result["fields"]
+    )
     result["derives"] = "Clone, Debug" if any(field_["type"]["kind"] == "vector" for field_ in result["fields"]) else "Clone, Copy, Debug"
     return result
 

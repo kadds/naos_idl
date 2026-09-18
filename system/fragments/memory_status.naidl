@@ -1,0 +1,97 @@
+library naos.system;
+
+// Memory values are page counts. Consumers must use page_size instead of
+// assuming a 4 KiB page. Process values are capability-scoped snapshots;
+// SystemStatus values are global allocator/accounting snapshots.
+bits SystemStatusFlag @uapi_name("SYSTEM_STATUS_FLAG") {
+    HAS_SWAP @id(1);
+    HAS_PAGE_CACHE @id(2);
+};
+
+struct ProcessStatus {
+    u64 sample_sequence @id(1);
+    u64 sample_time_us @id(2);
+    u64 page_size @id(3);
+
+    u64 pid @id(4);
+    u64 parent_pid @id(5);
+    u64 thread_count @id(6);
+    u64 live_thread_count @id(7);
+    u64 vma_count @id(8);
+
+    u64 virtual_pages @id(9);
+    u64 mapped_pages @id(10);
+    u64 rss_pages @id(11);
+    u64 private_pages @id(12);
+    u64 shared_pages @id(13);
+    u64 committed_pages @id(14);
+
+    u64 anonymous_pages @id(15);
+    u64 file_cache_pages @id(16);
+    u64 kernel_stack_pages @id(17);
+    u64 user_stack_pages @id(18);
+
+    u64 page_faults @id(19);
+    u64 peak_rss_pages @id(20);
+    u64 user_time_us @id(21);
+    u64 system_time_us @id(22);
+    u64 name_bytes @id(23);
+    u64 name_required_bytes @id(24);
+};
+
+struct ThreadStatus {
+    u64 tid @id(1);
+    u64 state @id(2);
+    u64 attributes @id(3);
+    u64 cpu_id @id(4);
+    u64 static_priority @id(5);
+    i64 dynamic_priority @id(6);
+    u64 user_time_us @id(7);
+    u64 system_time_us @id(8);
+    u64 name_offset @id(9);
+    u64 name_bytes @id(10);
+};
+
+struct SystemStatus {
+    u64 sample_sequence @id(1);
+    u64 sample_time_us @id(2);
+    u64 page_size @id(3);
+
+    // physical_pages includes firmware/boot-reserved memory. usable_pages
+    // is the total exposed to normal allocation and is the `free` total.
+    u64 physical_pages @id(4);
+    u64 usable_pages @id(5);
+    u64 reserved_pages @id(6);
+    u64 free_pages @id(7);
+    u64 available_pages @id(8);
+
+    u64 anonymous_pages @id(9);
+    // Kernel file/page cache only. NaOS currently keeps filesystem data in
+    // user-space services, so this is zero until a kernel cache exists.
+    u64 file_cache_pages @id(10);
+    // Resident shared mappings. This is a mapping-accounting value and may
+    // count one physical frame once per address space.
+    u64 shared_pages @id(11);
+    u64 reclaimable_pages @id(12);
+    u64 kernel_reclaimable_pages @id(13);
+    u64 kernel_unreclaimable_pages @id(14);
+    u64 kernel_pages @id(15);
+    u64 user_resident_pages @id(16);
+    u64 user_committed_pages @id(17);
+
+    u64 committed_pages @id(18);
+    u64 commit_limit_pages @id(19);
+
+    // Swap is deliberately a reporting placeholder. NaOS currently has no
+    // swap implementation; HAS_SWAP must remain clear and these values zero.
+    u64 swap_total_pages @id(20);
+    u64 swap_free_pages @id(21);
+    u64 swap_used_pages @id(22);
+
+    u64 process_count @id(23);
+    u64 thread_count @id(24);
+    u64 vma_count @id(25);
+    u64 page_faults @id(26);
+    u64 allocation_failures @id(27);
+    u64 flags @id(28);
+};

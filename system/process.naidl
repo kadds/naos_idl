@@ -1,11 +1,15 @@
 library naos.system;
 
-protocol Process @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1009") @revision(3) @features(0) @scope(9) @uapi_name("PROCESS") {
+include "fragments/memory_status.naidl";
+
+protocol Process @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1009") @revision(12) @features(0) @scope(9) @uapi_name("PROCESS") {
     method wait @id(1) {
         u64 flags @id(1);
     } -> {
         i64 status @id(1);
         i64 pid @id(2);
+        u64 user_time_us @id(3);
+        u64 system_time_us @id(4);
     };
     method get_info @id(2) -> {
         u64 pid @id(1);
@@ -19,6 +23,8 @@ protocol Process @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1009") @revision(3) @fea
     } -> {
         i64 status @id(1);
         i64 pid @id(2);
+        u64 user_time_us @id(3);
+        u64 system_time_us @id(4);
     };
     method get_job_control_info @id(4) -> {
         i64 session @id(1);
@@ -44,4 +50,30 @@ protocol Process @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1009") @revision(3) @fea
         array<u8, 16> token @id(3);
     };
     method start @id(10) ->;
+    method get_status @id(11) @rights(process_inspect) {
+        u64 size @id(1);
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(2);
+    } -> {
+        ProcessStatus value @id(1);
+    };
+    // Command-line bytes are written to a caller-owned MemoryObject. The
+    // response reports the complete NUL-terminated size; callers can retry
+    // with a larger external buffer without a protocol-sized inline limit.
+    method get_command_line @id(12) @rights(process_inspect) {
+        u64 size @id(1);
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(2);
+    } -> {
+        u64 actual_bytes @id(1);
+        u64 required_bytes @id(2);
+    };
+    method list_threads @id(13) @rights(process_inspect) {
+        u64 after_tid @id(1);
+        u64 size @id(2);
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(3);
+    } -> {
+        u64 next_after_tid @id(1);
+        u64 name_bytes @id(2);
+        u64 name_required_bytes @id(3);
+        vector<ThreadStatus, 64> threads @id(4);
+    };
 };
