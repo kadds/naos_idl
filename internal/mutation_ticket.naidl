@@ -9,7 +9,7 @@ library naos.internal;
 // is legal only before any local side effect.  status shares the canonical
 // state table with MountTicket; commit enters COMMITTING when vfsd accepts it
 // and expiry is frozen from that point onward.
-protocol MutationTicket @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1027") @revision(1) @features(0) @scope(22) @uapi_name("MUTATION_TICKET") @scope_name("MUTATION_TICKET") {
+protocol MutationTicket @uuid("98feee4d-f830-4384-8eb2-33bc4c3e121c") @revision(1) @features(0) @scope(22) @uapi_name("MUTATION_TICKET") @scope_name("MUTATION_TICKET") {
     method commit @id(1) @rights(mutation_ticket_control)
             @errors(EINVAL, EIO) ->;
     method abort @id(2) @rights(mutation_ticket_control)

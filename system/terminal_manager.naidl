@@ -27,7 +27,7 @@ struct SlaveLocator {
     array<u8, 16> token @id(3);
 };
 
-protocol TerminalManager @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1015") @revision(1) @features(0) @scope(5) @uapi_name("TERMINAL_MANAGER") @scope_name("TERMINAL_MANAGER") {
+protocol TerminalManager @uuid("26848250-3a0d-475f-bdd7-aec0ca7c69ad") @revision(1) @features(0) @scope(5) @uapi_name("TERMINAL_MANAGER") @scope_name("TERMINAL_MANAGER") {
     method create_pty @id(1) @max_bytes(65536) {
         Termios attributes @id(1);
         Winsize size @id(2);

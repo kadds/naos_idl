@@ -19,14 +19,15 @@ struct BlockMediumInfo {
     u64 features @id(9);
 };
 
-protocol BlockDeviceFactory @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1025") @revision(1) @features(0) @scope(20) @uapi_name("BLOCK_DEVICE_FACTORY") @scope_name("BLOCK_DEVICE_FACTORY") {
+protocol BlockDeviceFactory @uuid("d0fd4865-a483-4d6b-a03f-f6c32ea065a1") @revision(1) @features(0) @scope(20) @uapi_name("BLOCK_DEVICE_FACTORY") @scope_name("BLOCK_DEVICE_FACTORY") {
     method get_info @id(1) @rights(block_factory_inspect)
             @errors(EIO, ENODEV) -> {
         BlockMediumInfo value @id(1);
     };
     // Sole lease entry point for a physical medium.  start_lba + block_count
     // must stay inside total_block_count without overflow; any overlap with
-    // an active lease under the same media_generation fails with EBUSY.
+    // an active lease under the same media_generation or a full bounded lease
+    // table fails with EBUSY.
     // v1 flags accept zero and READ_ONLY (bit0): a READ_ONLY lease carries
     // no block_write/block_flush/block_discard right and write-class
     // methods are rejected at admission (mapped to EACCES).

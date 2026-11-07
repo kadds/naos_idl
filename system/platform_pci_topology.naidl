@@ -1,0 +1,205 @@
+library naos.system;
+
+struct PlatformGeneration {
+    u64 aml_namespace_generation @id(1);
+    u64 platform_topology_generation @id(2);
+    u64 pci_fabric_generation @id(3);
+    // bit 0: informational degradation; bit 1: AML deadline poisoned the
+    // executor; bit 2: ACPI snapshot/root discovery failed. Bits 1, 2, and
+    // unknown bits forbid new PCI discovery.
+    u32 health @id(4);
+    u64 compatibility_profile_hash @id(5);
+};
+
+struct PlatformPciRoot {
+    u64 root_id @id(1);
+    u32 segment @id(2);
+    u32 start_bus @id(3);
+    u32 end_bus @id(4);
+    u64 aml_namespace_generation @id(5);
+    u64 platform_topology_generation @id(6);
+    u64 pci_fabric_generation @id(7);
+    u64 device_id @id(8);
+    u32 resource_window_start @id(9);
+    u32 resource_window_count @id(10);
+    u64 compatibility_profile_hash @id(11);
+};
+
+struct PlatformPciResourceWindow {
+    u32 resource_type @id(1);
+    u32 descriptor_revision @id(2);
+    u32 general_flags @id(3);
+    u32 type_specific_flags @id(4);
+    u64 granularity @id(5);
+    u64 minimum @id(6);
+    u64 maximum @id(7);
+    u64 translation_offset @id(8);
+    u64 length @id(9);
+    u64 type_specific_attributes @id(10);
+};
+
+// Firmware-neutral ACPI identifier. kind: 1=HID/primary, 2=CID/additional,
+// 3=UID. value_kind: 1=string, 2=integer. Namespace paths remain private.
+struct PlatformDeviceIdentifier {
+    u32 kind @id(1);
+    u32 value_kind @id(2);
+    u32 text_start @id(3);
+    u32 text_length @id(4);
+    u64 integer @id(5);
+};
+
+struct PlatformDeviceResource {
+    u32 kind @id(1);
+    u64 base @id(2);
+    u64 length @id(3);
+    u64 flags @id(4);
+};
+
+// For direct_gsi, source_index is the GSI and source_device_id is zero. For
+// link_device, source_index is the interrupt resource index and
+// source_device_id is the opaque ID of the link device in this AML generation.
+enum PciRoutingSourceKind {
+    direct_gsi @id(1);
+    link_device @id(2);
+};
+
+struct PlatformPciRoutingEntry {
+    // ACPI _PRT DWORD Address; device in bits 16..31 and function 0xffff.
+    u32 address @id(1);
+    u8 pin @id(2);
+    PciRoutingSourceKind source_kind @id(3);
+    // Never an AML path or caller-selected source name.
+    u64 source_device_id @id(4);
+    u32 source_index @id(5);
+};
+
+struct PlatformDeviceSnapshot {
+    u64 device_id @id(1);
+    u64 namespace_generation @id(2);
+    u64 status @id(3);
+    u32 evaluation_flags @id(4);
+    u8 initialized @id(5);
+    u8 degraded @id(6);
+    u32 identifier_start @id(7);
+    u32 identifier_count @id(8);
+    u32 resource_start @id(9);
+    u32 resource_count @id(10);
+    u32 routing_entries @id(11);
+    // Root-relative _ADR chain for PCI devices only. Zero root/count denotes
+    // a non-PCI device or a firmware path that could not be validated.
+    u64 pci_root_id @id(12);
+    u32 pci_path_start @id(13);
+    u32 pci_path_count @id(14);
+    u64 platform_topology_generation @id(15);
+    u64 pci_fabric_generation @id(16);
+};
+
+struct PciRootFeatureSet {
+    u64 root_id @id(1);
+    u32 requested_support @id(2);
+    u32 requested_control @id(3);
+    u32 query_support @id(4);
+    u32 granted_control @id(5);
+    u32 denied_control @id(6);
+    u32 masked_control @id(7);
+    u32 query_errors @id(8);
+    u32 commit_errors @id(9);
+    u64 aml_namespace_generation @id(10);
+    u64 platform_topology_generation @id(11);
+    u64 compatibility_profile_hash @id(12);
+    u32 query_granted_control @id(15);
+    u32 commit_support @id(16);
+    u64 pci_fabric_generation @id(17);
+};
+
+// OS capabilities currently implemented by NaOS and truthfully advertised
+// in the root _OSC support field. Values are the corresponding PCI _OSC bits.
+enum PciRootFeatureSupport {
+    segment_groups @id(8);
+};
+
+protocol PlatformPciTopology @uuid("1580403f-5a5b-449f-8390-6c9fefa97752") @revision(1) @features(0) @scope(34) @uapi_name("PLATFORM_PCI_TOPOLOGY") @scope_name("PLATFORM_PCI_TOPOLOGY") {
+    method generation @id(1) -> {
+        PlatformGeneration value @id(1);
+        string firmware_version @id(2);
+    };
+    method get_pci_roots @id(2) {
+        string firmware_version @id(1);
+        u64 platform_topology_generation @id(2);
+    } -> {
+        vector<PlatformPciRoot, 64> roots @id(1);
+        vector<PlatformPciResourceWindow, 768> resource_windows @id(2);
+        string firmware_version @id(3);
+    };
+    method negotiate_pci_features @id(3) {
+        u64 root_id @id(1);
+        string firmware_version @id(2);
+        u64 platform_topology_generation @id(3);
+        u32 requested_support @id(4);
+        u32 requested_control @id(5);
+    } -> {
+        PciRootFeatureSet value @id(1);
+        string firmware_version @id(2);
+    };
+    method list_devices @id(4) {
+        string firmware_version @id(1);
+        u64 platform_topology_generation @id(2);
+        u64 cursor @id(3);
+        u32 limit @id(4);
+        // Bit 0: Present only; bit 1: degraded only; bit 2: Functioning only.
+        // Present and Functioning are ACPI _STA status bits 0 and 3.
+        u32 filter_flags @id(5);
+    } -> {
+        vector<PlatformDeviceSnapshot, 4> devices @id(1);
+        vector<PlatformDeviceIdentifier, 72> identifiers @id(2);
+        vector<PlatformDeviceResource, 1024> resources @id(3);
+        vector<u8, 18360> identifier_text @id(4);
+        u64 next_cursor @id(5);
+        vector<u8, 64> pci_device_function_path @id(6);
+        string firmware_version @id(7);
+    };
+    method get_resources @id(5) {
+        u64 device_id @id(1);
+        string firmware_version @id(2);
+        u64 platform_topology_generation @id(3);
+    } -> {
+        vector<PlatformDeviceResource, 256> resources @id(1);
+        u8 evaluated @id(2);
+        u8 degraded @id(3);
+    };
+    // `_PRT` facts are fetched separately from the device/resource page so a
+    // large topology page cannot exceed the bounded transport message size.
+    // Link sources use opaque generation-scoped device IDs, never AML paths.
+    method get_interrupt_routing @id(8) {
+        u64 device_id @id(1);
+        string firmware_version @id(2);
+        u64 platform_topology_generation @id(3);
+        u64 cursor @id(4);
+        u32 limit @id(5);
+    } -> {
+        vector<PlatformPciRoutingEntry, 64> routes @id(1);
+        u64 next_cursor @id(2);
+        u8 evaluated @id(3);
+        u8 complete @id(4);
+    };
+    // One-shot transfer of the exact kernel-minted root `_CRS` attestation.
+    // The service endpoint is visible only to pcied; a stale topology
+    // generation cannot consume the authority.
+    method take_root_resource_attestation @id(6) {
+        u64 root_id @id(1);
+        string firmware_version @id(2);
+        u64 platform_topology_generation @id(3);
+    } -> {
+        handle<pci_root_resource_attestation, transfer, move> attestation @id(1);
+    };
+    // One-shot transfer of a device `_CRS` capability minted by the root
+    // attestation issuer. It cannot be selected by caller-supplied ranges.
+    method take_device_resource_attestation @id(7) {
+        u64 device_id @id(1);
+        u64 root_id @id(2);
+        string firmware_version @id(3);
+        u64 platform_topology_generation @id(4);
+    } -> {
+        handle<pci_device_resource_attestation, transfer, move> attestation @id(1);
+    };
+};

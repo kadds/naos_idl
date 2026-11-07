@@ -1,0 +1,17 @@
+library naos.system;
+
+// Public system power requests are policy-routed through platformd. The
+// provider returns the kernel fixed-hardware transition outcome rather than
+// exposing register access or claiming that the machine actually powered off.
+struct PowerTransitionResult {
+    u32 outcome @id(1); // 0=committed; 1=failed; 2=hardware outcome unknown
+};
+
+protocol PlatformPowerControl @uuid("46e8c969-bfe0-4135-87d3-678b47176b46") @revision(1) @features(0) @scope(42) @uapi_name("PLATFORM_POWER_CONTROL") @scope_name("PLATFORM_POWER_CONTROL") {
+    method power_off @id(1) {} -> {
+        PowerTransitionResult result @id(1);
+    };
+    method reboot @id(2) {} -> {
+        PowerTransitionResult result @id(1);
+    };
+};

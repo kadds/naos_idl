@@ -1,0 +1,31 @@
+library naos.system;
+
+protocol PciFabricAdmin @uuid("7e1e00bc-fd38-4c30-98bf-43bef8ac9b1f") @revision(1) @features(0) @scope(35) @uapi_name("PCI_FABRIC_ADMIN") @scope_name("PCI_FABRIC_ADMIN") {
+    method open_region @id(1) -> {
+        u32 segment @id(1);
+        u32 start_bus @id(2);
+        u32 end_bus @id(3);
+        u64 bytes @id(4);
+        string firmware_version @id(5);
+        u64 pci_fabric_generation @id(7);
+        handle<memory_object, memory_object_read + memory_object_map, move> ecam @id(8);
+    };
+    method open_function @id(2) {
+        u32 bus @id(1);
+        u32 device @id(2);
+        u32 function @id(3);
+    } -> {
+        u64 platform_root_id @id(1);
+        u32 segment @id(2);
+        u32 bus @id(3);
+        u32 device @id(4);
+        u32 function @id(5);
+        string firmware_version @id(6);
+        u64 aml_namespace_generation @id(8);
+        u64 platform_topology_generation @id(9);
+        u64 pci_fabric_generation @id(10);
+        // This is an identity capability. DMA requires a separately minted
+        // PciDmaDomain; no config, BAR/MMIO, or interrupt authority is implied.
+        handle<pci_function,,move> capability @id(11);
+    };
+};

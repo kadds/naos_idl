@@ -9,7 +9,7 @@ struct ProcessHandle {
 
 // Kernel-published, read-only memory/accounting snapshot. The capability is
 // acquired through ServiceDirectory; it is not a PID-based syscall.
-protocol SystemStatus @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1029") @revision(1) @features(0) @scope(24) @uapi_name("SYSTEM_STATUS") @scope_name("SYSTEM_STATUS") {
+protocol SystemStatus @uuid("79161b22-61e2-4063-be19-757e9d731428") @revision(1) @features(0) @scope(24) @uapi_name("SYSTEM_STATUS") @scope_name("SYSTEM_STATUS") {
     method get @id(1) @rights(system_status_inspect) -> {
         SystemStatus value @id(1);
     };

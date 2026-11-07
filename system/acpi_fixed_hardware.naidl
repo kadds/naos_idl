@@ -1,0 +1,132 @@
+library naos.system;
+
+// Kernel-owned ACPI fixed-event control plane.  Register addresses and
+// physical ranges are deliberately not part of this ABI: platformd receives
+// typed status/ownership operations, never a generic MMIO or I/O-port handle.
+struct AcpiFixedHardwareInfo {
+    u32 sci_gsi @id(1);
+    u32 pm1_event_bytes @id(2);
+    u32 pm1_control_bytes @id(3);
+    u32 pm2_control_bytes @id(4);
+    u32 gpe0_bytes @id(5);
+    u32 gpe1_bytes @id(6);
+    u32 reset_supported @id(7);
+    u32 sleep_supported @id(8);
+    u64 sci_sequence @id(9);
+    u32 sci_state @id(10); // 0=unmasked, 1=masked, 2=degraded
+    u32 gpe1_base @id(11);
+    u64 aml_namespace_generation @id(12);
+    u64 platform_topology_generation @id(13);
+    u64 pci_fabric_generation @id(14);
+};
+
+struct AcpiSciEvent {
+    u64 sequence @id(1);
+    u32 flags @id(2); // bit 0=pending, bit 1=lost, bit 2=degraded
+    u64 pm1_event_status @id(3);
+    u64 gpe0_status @id(4);
+    u64 gpe1_status @id(5);
+    u64 pm1_event_status_b @id(6);
+    u64 aml_namespace_generation @id(7);
+    u64 platform_topology_generation @id(8);
+    u64 pci_fabric_generation @id(9);
+};
+
+struct AcpiSciAck {
+    u64 sequence @id(1);
+    u32 state @id(2); // 0=unmasked, 1=masked/resignal, 2=degraded
+    u32 flags @id(3); // bit 0=lost, bit 1=pending-after-drain
+    u64 aml_namespace_generation @id(4);
+    u64 platform_topology_generation @id(5);
+    u64 pci_fabric_generation @id(6);
+};
+
+struct AcpiTransitionTicket {
+    u64 ticket @id(1);
+};
+
+struct AcpiTransitionResult {
+    u32 outcome @id(1); // 0=committed; 1=failed; 2=hardware outcome unknown
+};
+
+protocol AcpiFixedHardware @uuid("f63b28c6-5b70-4a4c-b856-a118d15edceb") @revision(1) @features(0) @scope(32) @uapi_name("ACPI_FIXED_HARDWARE") @scope_name("ACPI_FIXED_HARDWARE") {
+    method describe @id(1) -> {
+        AcpiFixedHardwareInfo value @id(1);
+        string firmware_version @id(2);
+    };
+    method claim_sci @id(2) {
+        string firmware_version @id(1);
+    } -> {
+        string firmware_version @id(1);
+    };
+    method drain_sci @id(3) {
+        u64 sequence @id(1);
+    } -> {
+        AcpiSciEvent event @id(1);
+        string firmware_version @id(2);
+    };
+    method ack_and_rearm_sci @id(4) {
+        u64 sequence @id(1);
+    } -> {
+        AcpiSciAck ack @id(1);
+        string firmware_version @id(2);
+    };
+    method prepare_sleep @id(5) {
+        string firmware_version @id(1);
+        u32 sleep_type_a @id(3);
+        u32 sleep_type_b @id(4);
+    } -> {
+        AcpiTransitionTicket ticket @id(1);
+        string firmware_version @id(2);
+    };
+    method commit_sleep @id(6) {
+        u64 ticket @id(1);
+        string firmware_version @id(2);
+    } -> {
+        AcpiTransitionResult result @id(1);
+    };
+    method prepare_reset @id(7) {
+        string firmware_version @id(1);
+    } -> {
+        AcpiTransitionTicket ticket @id(1);
+        string firmware_version @id(2);
+    };
+    method commit_reset @id(8) {
+        u64 ticket @id(1);
+        string firmware_version @id(2);
+    } -> {
+        AcpiTransitionResult result @id(1);
+    };
+    method set_gpe_mask @id(9) {
+        string firmware_version @id(1);
+        u32 bank @id(3);
+        u64 mask @id(4);
+        u32 enable @id(5);
+    } ->;
+    method report_sci_failure @id(10) {
+        string firmware_version @id(1);
+    } -> {
+        u32 sci_state @id(1);
+    };
+    method clear_sci_status @id(11) {
+        string firmware_version @id(1);
+        u64 sequence @id(3);
+        u64 pm1_event_mask @id(4);
+        u64 pm1_event_status_b_mask @id(5);
+        u64 gpe0_mask @id(6);
+        u64 gpe1_mask @id(7);
+    } ->;
+    // Release a prepared transition when policy or response delivery fails.
+    // A committed transition cannot be cancelled.
+    method abort_transition @id(12) {
+        u64 ticket @id(1);
+        string firmware_version @id(2);
+    } ->;
+    // Bind the caller as the fixed-register transition owner without enabling
+    // SCI delivery or AML event execution.
+    method claim_transition_owner @id(13) {
+        string firmware_version @id(1);
+    } -> {
+        string firmware_version @id(1);
+    };
+};

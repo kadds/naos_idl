@@ -1,0 +1,183 @@
+library naos.system;
+
+// Private control-plane contract for the platformd ACPI backend. Physical
+// addresses are request selectors only; the response never returns a
+// physical address. A direct mapping is returned as a bounded MemoryObject
+// capability. SystemIO grants authorize the exact port range, and MMIO grants
+// may expose the complete safe page envelope around the requested byte range.
+struct AcpiRegionRequest {
+    u64 namespace_generation @id(1);
+    u64 parent_device_id @id(2);
+    u64 base @id(3);
+    u64 length @id(4);
+    u32 space @id(5); // 0=SystemMemory, 1=SystemIO, 2=PCI_Config
+    u32 mode @id(6); // 0=read, 1=read/write; SystemIO leases grant both x86 in/out directions.
+    u64 pci_config_scope_id @id(7); // kernel-minted, owner-bound root scope; zero for non-PCI regions
+    u64 pci_root_id @id(8);
+    u32 pci_segment @id(9);
+    u32 pci_root_start_bus @id(10);
+    u32 pci_root_end_bus @id(11);
+    u32 pci_path_length @id(12);
+    array<u8, 16> pci_device_function_path @id(13); // packed device[4:0], function[2:0] along bridge path
+};
+
+struct AcpiRegionGrant {
+    u64 lease_id @id(1);
+    u64 resource_generation @id(2);
+    u64 namespace_generation @id(3);
+    u64 logical_offset @id(4);
+    u64 mapping_bytes @id(5);
+    u32 space @id(6);
+    u64 parent_device_id @id(7);
+    u64 pci_config_scope_id @id(8);
+    u32 pci_segment @id(9);
+    u32 pci_bus @id(10);
+    u32 pci_device @id(11);
+    u32 pci_function @id(12);
+};
+
+struct AcpiPciConfigRootRequest {
+    u64 namespace_generation @id(1);
+    u64 root_id @id(2);
+    u32 segment @id(3);
+    u32 start_bus @id(4);
+    u32 end_bus @id(5);
+    u64 platform_topology_generation @id(6);
+    u64 compatibility_profile_hash @id(7);
+};
+
+struct AcpiPciConfigRootResponse {
+    u64 scope_id @id(1);
+};
+
+// Query/commit evidence from the typed per-root _OSC exchange. The kernel
+// validates it only from the owner of the matching kernel-minted PCI config
+// root scope. Validation does not mint a control-authority capability.
+struct PciRootFeatureEvidence {
+    u64 pci_config_scope_id @id(1);
+    u64 root_id @id(2);
+    u64 aml_namespace_generation @id(3);
+    u64 platform_topology_generation @id(4);
+    u64 pci_fabric_generation @id(5);
+    u64 compatibility_profile_hash @id(6);
+    u32 segment @id(7);
+    u32 start_bus @id(8);
+    u32 end_bus @id(9);
+    u32 requested_support @id(10);
+    u32 requested_control @id(11);
+    u32 query_support @id(12);
+    u32 query_granted_control @id(13);
+    u32 commit_support @id(14);
+    u32 granted_control @id(15);
+    u32 denied_control @id(16);
+    u32 masked_control @id(17);
+    u32 query_errors @id(18);
+    u32 commit_errors @id(19);
+};
+
+struct PciRootResourceWindow {
+    u32 resource_type @id(1);
+    u32 descriptor_revision @id(2);
+    u32 general_flags @id(3);
+    u32 type_specific_flags @id(4);
+    u64 granularity @id(5);
+    u64 minimum @id(6);
+    u64 maximum @id(7);
+    u64 translation_offset @id(8);
+    u64 length @id(9);
+    u64 type_specific_attributes @id(10);
+};
+
+struct AcpiResourceThreadBindRequest {
+    u64 execution_thread_id @id(1);
+};
+
+struct AcpiPlatformGenerationBinding {
+    u64 aml_namespace_generation @id(1);
+    u64 platform_topology_generation @id(2);
+};
+
+struct AcpiGlobalLockRequest {
+    u64 timeout_us @id(1); // u64::MAX means wait until the firmware signals release.
+};
+
+struct AcpiGlobalLockResponse {
+    u32 outcome @id(1); // 0=acquired/released; 1=timeout; 2=unsupported; 3=hardware failure.
+};
+
+protocol AcpiResourceAuthority @uuid("511a0e17-6da8-4963-88e6-ce68743428a9") @revision(1) @features(0) @scope(33) @uapi_name("ACPI_RESOURCE_AUTHORITY") @scope_name("ACPI_RESOURCE_AUTHORITY") {
+    method authorize_region @id(1) {
+        AcpiRegionRequest request @id(1);
+        string firmware_version @id(2);
+    } -> {
+        AcpiRegionGrant grant @id(1);
+    };
+    method map_region @id(2) {
+        AcpiRegionRequest request @id(1);
+        u64 lease_id @id(2);
+        string firmware_version @id(3);
+    } -> {
+        AcpiRegionGrant grant @id(1);
+        handle<memory_object, memory_object_read + memory_object_map, move> mapping @id(2);
+    };
+    method release_region @id(3) {
+        string firmware_version @id(1);
+        u64 namespace_generation @id(3);
+        u64 lease_id @id(4);
+    } -> {};
+    method bind_pci_config_root @id(4) {
+        AcpiPciConfigRootRequest request @id(1);
+        string firmware_version @id(2);
+    } -> {
+        AcpiPciConfigRootResponse response @id(1);
+    };
+    method bind_execution_thread @id(5) {
+        AcpiResourceThreadBindRequest request @id(1);
+        string firmware_version @id(2);
+    } -> {};
+    // Validate the complete generation-bound _OSC report. Zero control grant
+    // succeeds without minting a capability; positive native control remains
+    // unsupported until the kernel implements a corresponding operation.
+    method validate_pci_root_features @id(6) @errors(EACCES, EINVAL, ENOTSUP) {
+        PciRootFeatureEvidence evidence @id(1);
+        string firmware_version @id(2);
+    } -> {};
+    method mint_pci_root_resource_attestation @id(7) {
+        // Exact platformd `_CRS` evidence tied to the kernel-minted PCI
+        // config root scope. Caller values alone never authorize mapping.
+        u64 pci_config_scope_id @id(1);
+        u64 root_id @id(2);
+        string firmware_version @id(3);
+        u64 aml_namespace_generation @id(4);
+        u64 platform_topology_generation @id(5);
+        u64 pci_fabric_generation @id(6);
+        u64 compatibility_profile_hash @id(7);
+        u32 segment @id(8);
+        u32 start_bus @id(9);
+        u32 end_bus @id(10);
+        vector<PciRootResourceWindow, 12> windows @id(11);
+    } -> {
+        handle<pci_root_resource_attestation, transfer, move> authority @id(1);
+    };
+    // Bind the immutable interpreter/platform incarnation before SCI claim.
+    // Generations encode the kernel PID in the high word and a monotonic
+    // process-global sequence in the low word; topology follows AML creation.
+    // Kernel validates this encoding and the executor owner, then freezes it.
+    method bind_platform_generation @id(8) {
+        AcpiPlatformGenerationBinding binding @id(1);
+        string firmware_version @id(2);
+    } -> {};
+    // The FACS address and mutable lock word remain kernel-private. These
+    // calls are accepted only on the bound AML execution thread.
+    method acquire_global_lock @id(9) {
+        AcpiGlobalLockRequest request @id(1);
+        string firmware_version @id(2);
+    } -> {
+        AcpiGlobalLockResponse response @id(1);
+    };
+    method release_global_lock @id(10) {
+        string firmware_version @id(1);
+    } -> {
+        AcpiGlobalLockResponse response @id(1);
+    };
+};

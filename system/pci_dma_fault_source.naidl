@@ -1,0 +1,26 @@
+library naos.system;
+
+struct PciDmaFaultRecord {
+    u64 iova @id(1);
+    u16 requester_id @id(2);
+    u8 reason @id(3); // Raw backend-specific fault reason; not a cross-vendor enum.
+    u8 direction @id(4); // 0=device read, 1=device write, 2=unknown (backend cannot determine it)
+};
+
+// Move-only, function-scoped stream. It becomes readable through normal
+// capability readiness when VT-d fault records for this requester are drained.
+protocol PciDmaFaultSource @uuid("dadcc48d-6c23-440a-bfa4-2ee879dfc0d6") @revision(1) @features(0) @scope(41) @uapi_name("PCI_DMA_FAULT_SOURCE") @scope_name("PCI_DMA_FAULT_SOURCE") {
+    method take @id(1) @errors(EINVAL, EIDRM) {
+        u32 limit @id(1);
+    } -> {
+        u64 sequence @id(1);
+        u32 count @id(2);
+        u32 dropped_records @id(3);
+        vector<PciDmaFaultRecord, 16> records @id(4);
+        u8 unit_overflow @id(5); // 1 means the IOMMU reported a unit-wide event-log overflow since the previous take.
+        string firmware_version @id(6);
+        u64 aml_namespace_generation @id(8);
+        u64 platform_topology_generation @id(9);
+        u64 pci_fabric_generation @id(10);
+    };
+};

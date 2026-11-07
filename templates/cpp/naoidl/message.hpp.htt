@@ -14,7 +14,7 @@
 {% endmacro %}
 
 {% macro payload_decode(field, expression, offset, count, storage, indent) %}
-{{ indent }}if ({{ offset }} < {{ message.header_size }} || {{ offset }} > size || {{ count }} > {{ field.type.bound or 0 }}) return false;
+{{ indent }}if ({{ offset }} < {{ message.header_size }} || {{ offset }} > size{% if field.type.get("bound") is not none %} || {{ count }} > {{ field.type.bound }}{% endif %}) return false;
 {% if field.type.kind in ("bytes", "string") %}
 {% if not field.count_is_remainder %}{{ indent }}if ({{ count }} > size - {{ offset }}) return false;
 {% endif %}{{ indent }}{{ expression }}.data = reinterpret_cast<const {{ "char" if field.type.kind == "string" else "std::uint8_t" }} *>(buffer + {{ offset }});
@@ -51,7 +51,8 @@ inline bool encode_{{ message.name }}(std::uint8_t *buffer, std::uint64_t capaci
 {% if not message.fields %}    (void)value;
 {% endif %}    std::uint64_t dynamic_size = 0;
 {% for field in message.dynamic_fields %}    if (!naoidl::checked_add(dynamic_size, {{ payload_size(field.type, "value." ~ field.cpp_name) }}, dynamic_size)) return false;
-    if (value.{{ field.cpp_name }}.{{ field.count_member }} > {{ field.type.bound }}) return false;
+{% if field.type.get("bound") is not none %}    if (value.{{ field.cpp_name }}.{{ field.count_member }} > {{ field.type.bound }}) return false;
+{% endif %}
 {% if field.length_field %}    if (value.{{ field.cpp_name }}.{{ field.count_member }} != value.{{ field.length_field }}) return false;
 {% endif %}{% endfor %}    if (!naoidl::checked_add({{ message.name }}_header_bytes, dynamic_size, written) || written > capacity || (written != 0 && buffer == nullptr)) return false;
     if (written == 0) return true;

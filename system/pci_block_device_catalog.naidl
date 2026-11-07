@@ -1,0 +1,39 @@
+library naos.system;
+
+struct PciBlockFactoryIdentity {
+    u64 factory_id @id(1); // opaque and valid only for the returned catalog generation
+    u32 segment @id(2);
+    u32 bus @id(3);
+    u32 device @id(4);
+    u32 function @id(5);
+    u16 vendor_id @id(6);
+    u16 pci_device_id @id(7);
+};
+
+struct PciBlockFactoryPage {
+    u64 pci_fabric_generation @id(1);
+    u64 next_cursor @id(2); // zero means end; first request uses cursor zero
+    u32 count @id(3); // number of valid records in factories, at most 16
+    array<PciBlockFactoryIdentity, 16> factories @id(4);
+};
+
+// PCIED brokers only BlockDeviceFactory endpoints that a bound PCI driver
+// registered in its grant-private ServiceDirectory. Clients receive no PCI,
+// MMIO, DMA, interrupt, or driver-directory capability through this protocol.
+protocol PciBlockDeviceCatalog @uuid("ee747318-3353-4ad9-8f02-67d861b83859") @revision(1) @features(0) @scope(43) @uapi_name("PCI_BLOCK_DEVICE_CATALOG") @scope_name("PCI_BLOCK_DEVICE_CATALOG") {
+    method list @id(1) @rights(pci_block_catalog_list) @errors(EINVAL, ESTALE, EIO) {
+        string firmware_version @id(1); // empty starts a snapshot
+        u64 pci_fabric_generation @id(2);
+        u64 cursor @id(3);
+    } -> {
+        PciBlockFactoryPage value @id(1);
+        string firmware_version @id(2);
+    };
+    method open_factory @id(2) @rights(pci_block_catalog_open) @errors(EINVAL, ESTALE, ENODEV, EACCES, EIO) {
+        string firmware_version @id(1);
+        u64 pci_fabric_generation @id(2);
+        u64 factory_id @id(3);
+    } -> {
+        handle<block_device_factory, transfer, move> factory @id(1);
+    };
+};

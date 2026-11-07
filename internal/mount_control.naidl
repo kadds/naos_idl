@@ -9,7 +9,7 @@ include "fragments/node.naidl";
 
 
 // vfsd -> worker binding and lifecycle entry point for one mount instance.
-protocol MountControl @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1026") @revision(1) @features(0) @scope(21) @uapi_name("MOUNT_CONTROL") @scope_name("MOUNT_CONTROL") {
+protocol MountControl @uuid("8e63e77f-957a-4d19-9894-d080eba5028f") @revision(1) @features(0) @scope(21) @uapi_name("MOUNT_CONTROL") @scope_name("MOUNT_CONTROL") {
     // Return the root Directory endpoint for an already committed mount.
     // This is an anchor-cache rebuild path, not part of commit validation.
     method bind_root @id(1) @rights(mount_control) @errors(EINVAL, EIO, ENODEV) -> {

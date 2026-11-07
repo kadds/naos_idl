@@ -1,0 +1,40 @@
+library naos.system;
+
+struct PciRootMemoryWindow {
+    u64 base @id(1);
+    u64 length @id(2);
+};
+
+struct PciDeviceResourceRequestWindow {
+    u64 base @id(1);
+    u64 length @id(2);
+    u32 flags @id(3); // bit 0: writable according to ACPI memory _RW
+};
+
+// Kernel-minted from platformd's bounded `_CRS` evidence and a matching,
+// kernel-bound PCI config root scope. It is transferable only so pcied can
+// bind its owner-scoped discovery capability to the attested root.
+protocol PciRootResourceAttestation @uuid("f2856c32-09e4-4d02-84f2-635a22a10d5a") @revision(1) @features(0) @scope(39) @uapi_name("PCI_ROOT_RESOURCE_ATTESTATION") @scope_name("PCI_ROOT_RESOURCE_ATTESTATION") {
+    method get_authority @id(1) -> {
+        u64 root_id @id(1);
+        string firmware_version @id(2);
+        u64 aml_namespace_generation @id(4);
+        u64 platform_topology_generation @id(5);
+        u64 pci_fabric_generation @id(6);
+        u64 compatibility_profile_hash @id(7);
+        u32 segment @id(8);
+        u32 start_bus @id(9);
+        u32 end_bus @id(10);
+        vector<PciRootMemoryWindow, 12> memory_windows @id(11);
+    };
+    // Only the original platformd issuer may derive a device-scoped claim.
+    // The kernel checks its range against this root capability before minting.
+    method mint_device_resources @id(2) {
+        u64 device_id @id(1);
+        u32 path_length @id(2);
+        array<u8, 16> device_function_path @id(3);
+        vector<PciDeviceResourceRequestWindow, 6> memory_windows @id(4);
+    } -> {
+        handle<pci_device_resource_attestation, transfer, move> authority @id(1);
+    };
+};

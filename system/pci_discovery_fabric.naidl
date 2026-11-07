@@ -1,0 +1,32 @@
+library naos.system;
+
+struct PciEcamRegion {
+    u32 segment @id(1);
+    u32 start_bus @id(2);
+    u32 end_bus @id(3);
+    u64 bytes @id(4);
+    u64 pci_fabric_generation @id(5);
+};
+
+protocol PciDiscoveryFabric @uuid("1ca525b7-af02-46bb-9104-c0e77fd02ed9") @revision(1) @features(0) @scope(31) @uapi_name("PCI_DISCOVERY_FABRIC") @scope_name("PCI_DISCOVERY_FABRIC") {
+    method list_regions @id(1) -> {
+        vector<PciEcamRegion, 64> regions @id(1);
+        string firmware_version @id(2);
+    };
+    method bind_root @id(2) {
+        u64 index @id(1);
+        u64 platform_root_id @id(2);
+        string firmware_version @id(3);
+        u64 aml_namespace_generation @id(5);
+        u64 platform_topology_generation @id(6);
+        u64 pci_fabric_generation @id(7);
+        u32 segment @id(8);
+        u32 start_bus @id(9);
+        u32 end_bus @id(10);
+        handle<pci_root_resource_attestation, transfer, move> attestation @id(11);
+    } -> {
+        // No transfer right: this kernel-minted root is bound to the caller
+        // process and cannot be delegated to another process.
+        handle<pci_fabric_admin,,move> admin @id(1);
+    };
+};

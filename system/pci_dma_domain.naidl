@@ -1,0 +1,19 @@
+library naos.system;
+
+protocol PciDmaDomain @uuid("1318bbd8-233d-472a-a7b9-904cb04ee349") @revision(1) @features(0) @scope(37) @uapi_name("PCI_DMA_DOMAIN") @scope_name("PCI_DMA_DOMAIN") {
+    method map_page @id(1) {
+        u64 iova @id(1);
+        u64 object_offset @id(2);
+        u32 direction @id(3); // 0=device reads, 1=device writes, 2=device reads and writes
+        // The kernel retains this duplicate until an acknowledged unmap. It
+        // validates owned, ready, complete pages and never accepts a physical address.
+        handle<memory_object, memory_object_map + transfer, duplicate> backing @id(4);
+    } -> {};
+    method unmap_page @id(2) {
+        u64 iova @id(1);
+    } -> {};
+    method set_bus_master @id(3) {
+        u8 enabled @id(1);
+    } -> {};
+    method close @id(4) -> {};
+};

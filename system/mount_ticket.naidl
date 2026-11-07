@@ -21,7 +21,7 @@ struct MountInfo {
     u64 device_id @id(5);              // stable pseudo st_dev assigned at commit
 };
 
-protocol MountTicket @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1024") @revision(1) @features(0) @scope(19) @uapi_name("MOUNT_TICKET") @scope_name("MOUNT_TICKET") {
+protocol MountTicket @uuid("0163071e-41b8-47a0-bf3a-df84e6e54613") @revision(1) @features(0) @scope(19) @uapi_name("MOUNT_TICKET") @scope_name("MOUNT_TICKET") {
     // commit and abort race for the single terminal transition; the loser
     // observes the transport ALREADY_CONSUMED status (not a domain errno).
     // r7: commit carries the worker-minted root node identity; vfsd creates

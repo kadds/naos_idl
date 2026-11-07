@@ -1,0 +1,71 @@
+library naos.system;
+
+struct PciFunctionIdentity {
+    u64 platform_root_id @id(1);
+    u32 segment @id(2);
+    u32 bus @id(3);
+    u32 device @id(4);
+    u32 function @id(5);
+    u64 aml_namespace_generation @id(6);
+    u64 platform_topology_generation @id(7);
+    u64 pci_fabric_generation @id(8);
+};
+
+struct PciDriverFunctionProfile {
+    // Typed grant bits: read_config, create_dma_domain, route_interrupt.
+    // BAR exposure is independently limited by bar_mask.
+    u32 rights @id(1);
+    u32 bar_mask @id(2);
+};
+
+protocol PciFunction @uuid("e7e20b3e-59a2-4bbb-be63-59eda9386641") @revision(1) @features(0) @scope(36) @uapi_name("PCI_FUNCTION") @scope_name("PCI_FUNCTION") {
+    method get_identity @id(1) -> {
+        PciFunctionIdentity value @id(1);
+        string firmware_version @id(2);
+    };
+    // Kernel creation is fail-closed unless verified IOMMU policy is ready.
+    // The returned domain is separate from this owner-bound identity object.
+    method create_dma_domain @id(2) @rights(pci_function_create_dma_domain) -> {
+        handle<pci_dma_domain, transfer, move> domain @id(1);
+        handle<pci_dma_fault_source, transfer, move> faults @id(2);
+    };
+    // The kernel chooses the sole MSI vector and interrupt-remapping entry;
+    // this never returns a generic PCI config or raw APIC message capability.
+    method route_interrupt @id(3) @rights(pci_function_route_interrupt)
+            @errors(EBUSY, ENOTSUP, ENOMEM, EIO) -> {
+        handle<interrupt_source,,move> source @id(1);
+    };
+    // Bind a one-shot, platformd-minted device `_CRS` attestation. The kernel
+    // resolves its `_ADR` path against this function's root ECAM before storing it.
+    method bind_device_resources @id(4) @rights(pci_function_bind_device_resources) @errors(EBUSY, EINVAL, EACCES, ESTALE) {
+        u64 device_id @id(1);
+        handle<pci_device_resource_attestation, transfer, move> authority @id(2);
+    } -> {};
+    // The only MMIO mapping path: the kernel reads the assigned BAR value,
+    // matches it to this function's attested `_CRS`, then returns a map-only view.
+    method open_bar @id(5) @rights(pci_function_open_bar) @errors(EBUSY, EINVAL, EACCES, ENODEV, ENOMEM, ENOTSUP, EIO) {
+        u32 index @id(1);
+    } -> {
+        u64 length @id(1);
+        handle<memory_object, memory_object_map + memory_object_info, move> mapping @id(2);
+    };
+    // Read one naturally aligned scalar from this function's config space.
+    // This never exposes an ECAM mapping or permits writes.
+    method read_config @id(6) @rights(pci_function_read_config) @errors(EINVAL, ESTALE, EIO) {
+        u16 offset @id(1);
+        u8 width @id(2); // 1, 2, or 4 bytes
+    } -> {
+        u32 value @id(1);
+    };
+    // Grant one unstarted Process capability a restricted PCI-function view.
+    // The returned ServiceDirectory is a private, bounded registry containing
+    // NAOS_SERVICE_PCI_FUNCTION. The child may register endpoints there for
+    // its manager; it cannot publish into the global ServiceDirectory.
+    // It is not a raw PCI or MMIO handle.
+    method grant_driver @id(7) @rights(pci_function_grant_driver) @errors(EBUSY, EACCES, EINVAL, ENOMEM, ENOTSUP, ESTALE) {
+        PciDriverFunctionProfile profile @id(1);
+        handle<process, transfer, move> driver_process @id(2);
+    } -> {
+        handle<service_directory, transfer, move> service_directory @id(1);
+    };
+};

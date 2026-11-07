@@ -100,6 +100,11 @@ NAMED_RIGHTS = {
     "service_directory_system_manager": {
         "cpp": "NA_SERVICE_DIRECTORY_RIGHT_SYSTEM_MANAGER", "rust": None, "bit": 1 << 3,
     },
+    "service_directory_create_view": {
+        "cpp": "NA_SERVICE_DIRECTORY_RIGHT_CREATE_VIEW",
+        "rust": "sys::SERVICE_DIRECTORY_RIGHT_CREATE_VIEW",
+        "bit": 1 << 4,
+    },
     "process_wait": {"cpp": "NA_PROCESS_RIGHT_WAIT", "rust": None, "bit": 1 << 0},
     "process_inspect": {"cpp": "NA_PROCESS_RIGHT_INSPECT", "rust": None, "bit": 1 << 1},
     "process_job_control": {"cpp": "NA_PROCESS_RIGHT_JOB_CONTROL", "rust": None, "bit": 1 << 2},
@@ -126,6 +131,18 @@ NAMED_RIGHTS = {
     "block_factory_acquire": {"cpp": "NA_BLOCK_DEVICE_FACTORY_RIGHT_ACQUIRE", "rust": None, "bit": 1 << 24},
     "mount_ticket_control": {"cpp": "NA_MOUNT_TICKET_RIGHT_CONTROL", "rust": None, "bit": 1 << 25},
     "mutation_ticket_control": {"cpp": "NA_MUTATION_TICKET_RIGHT_CONTROL", "rust": None, "bit": 1 << 26},
+    "pci_function_route_interrupt": {"cpp": "NA_PCI_FUNCTION_RIGHT_ROUTE_INTERRUPT", "rust": None, "bit": 1 << 28},
+    "pci_function_read_config": {"cpp": "NA_PCI_FUNCTION_RIGHT_READ_CONFIG", "rust": None, "bit": 1 << 33},
+    "pci_function_grant_driver": {"cpp": "NA_PCI_FUNCTION_RIGHT_GRANT_DRIVER", "rust": None, "bit": 1 << 34},
+    "pci_function_open_bar": {"cpp": "NA_PCI_FUNCTION_RIGHT_OPEN_BAR", "rust": None, "bit": 1 << 35},
+    "pci_function_create_dma_domain": {"cpp": "NA_PCI_FUNCTION_RIGHT_CREATE_DMA_DOMAIN", "rust": None, "bit": 1 << 36},
+    "pci_function_bind_device_resources": {"cpp": "NA_PCI_FUNCTION_RIGHT_BIND_DEVICE_RESOURCES", "rust": None, "bit": 1 << 37},
+    "pci_block_catalog_list": {"cpp": "NA_PCI_BLOCK_CATALOG_RIGHT_LIST", "rust": None, "bit": 1 << 38},
+    "pci_block_catalog_open": {"cpp": "NA_PCI_BLOCK_CATALOG_RIGHT_OPEN", "rust": None, "bit": 1 << 39},
+    "interrupt_source_bind": {"cpp": "NA_INTERRUPT_SOURCE_RIGHT_BIND", "rust": None, "bit": 1 << 29},
+    "interrupt_source_wait": {"cpp": "NA_INTERRUPT_SOURCE_RIGHT_WAIT", "rust": None, "bit": 1 << 30},
+    "interrupt_source_mask": {"cpp": "NA_INTERRUPT_SOURCE_RIGHT_MASK", "rust": None, "bit": 1 << 31},
+    "interrupt_source_ack": {"cpp": "NA_INTERRUPT_SOURCE_RIGHT_ACK", "rust": None, "bit": 1 << 32},
 }
 
 # Named rights whose NA_* C++ macros are DEFINED by the generated headers
@@ -141,6 +158,11 @@ UAPI_DEFINED_RIGHTS = frozenset({
     "block_factory_inspect", "block_factory_acquire",
     "mount_ticket_control", "mutation_ticket_control",
     "system_status_inspect",
+    "pci_function_route_interrupt", "pci_function_read_config", "pci_function_grant_driver",
+    "pci_function_open_bar", "pci_function_create_dma_domain", "pci_function_bind_device_resources",
+    "pci_block_catalog_list", "pci_block_catalog_open",
+    "interrupt_source_bind", "interrupt_source_wait",
+    "interrupt_source_mask", "interrupt_source_ack",
 })
 
 def validate_uapi_right_coverage() -> None:
@@ -214,7 +236,7 @@ ERRNO_VALUES = {
     "EFBIG": 27, "ENOSPC": 28, "ESPIPE": 29, "EROFS": 30, "EMLINK": 31, "EPIPE": 32,
     "EDOM": 33, "ERANGE": 34, "EDEADLK": 35, "ENAMETOOLONG": 36, "ENOSYS": 38,
     "ENOTEMPTY": 39, "ELOOP": 40, "EOVERFLOW": 75, "EPROTO": 71, "EMSGSIZE": 90,
-    "ENOTSUP": 95, "EOPNOTSUPP": 95, "ETIMEDOUT": 110,
+    "EIDRM": 43, "ENOTSUP": 95, "EOPNOTSUPP": 95, "ESTALE": 116, "EALREADY": 114, "ETIMEDOUT": 110,
 }
 
 
@@ -250,7 +272,7 @@ class Type:
             result["element"] = self.element.to_json()
         if self.scope is not None:
             result["scope"] = self.scope
-        if self.rights:
+        if self.rights or self.name in {"handle", "client_end", "server_end", "kernel_view"}:
             result["rights"] = list(self.rights)
         if self.ownership is not None:
             result["ownership"] = self.ownership
@@ -382,6 +404,7 @@ annotation_values: annotation_value ("," annotation_value)*
 type: PRIMITIVE -> primitive_type
     | "bytes" "<" INT ">" -> bytes_type
     | "string" "<" INT ">" -> string_type
+    | "string" -> unbounded_string_type
     | "vector" "<" type "," INT ">" -> vector_type
     | "array" "<" type "," INT ">" -> array_type
     | handle_type
@@ -393,7 +416,8 @@ handle_type: "handle" "<" CNAME "," rights ["," OWNERSHIP] ">"
 client_end_type: "client_end" "<" CNAME "," rights ["," OWNERSHIP] ">"
 server_end_type: "server_end" "<" CNAME "," rights ["," OWNERSHIP] ">"
 kernel_view_type: "kernel_view" "<" CNAME "," rights ["," OWNERSHIP] ">"
-rights: CNAME ("+" CNAME)*
+rights: CNAME ("+" CNAME)* -> rights_nonempty
+      | -> rights_empty
 qualified_name: CNAME ("." CNAME)*
 PRIMITIVE: "bool" | "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64"
 OWNERSHIP: "move" | "duplicate"
@@ -620,6 +644,10 @@ class AstBuilder(Transformer):
         return Type("string", bound=int(str(bound), 0))
 
     @v_args(inline=True)
+    def unbounded_string_type(self) -> Type:
+        return Type("string")
+
+    @v_args(inline=True)
     def vector_type(self, element: Type, bound: Any) -> Type:
         return Type("vector", bound=int(str(bound), 0), element=element)
 
@@ -647,8 +675,11 @@ class AstBuilder(Transformer):
         return self._capability_type("kernel_view", items)
 
     @v_args(inline=True)
-    def rights(self, first: Any, *rest: Any) -> list[str]:
+    def rights_nonempty(self, first: Any, *rest: Any) -> list[str]:
         return [str(first), *(str(item) for item in rest)]
+
+    def rights_empty(self, *_args: Any) -> list[str]:
+        return []
 
     @v_args(inline=True)
     def named_type(self, name: Any) -> Type:
@@ -728,11 +759,14 @@ def _validate_type(type_: Type, node: Any) -> None:
     capability_kinds = {"handle", "client_end", "server_end", "kernel_view"}
     if type_.name in {"bytes", "string", "vector", "array", *capability_kinds}:
         if type_.name in bounds:
-            if type_.bound is None:
+            if type_.bound is None and type_.name == "string":
+                pass
+            elif type_.bound is None:
                 raise _semantic_error(f"{type_.name} requires an explicit bound", node)
-            lower, upper = bounds[type_.name]
-            if not lower <= type_.bound <= upper:
-                raise _semantic_error(f"{type_.name} bound must be in {lower}..{upper}", node)
+            else:
+                lower, upper = bounds[type_.name]
+                if not lower <= type_.bound <= upper:
+                    raise _semantic_error(f"{type_.name} bound must be in {lower}..{upper}", node)
         elif type_.scope is None:
             raise _semantic_error(f"{type_.name} requires a scope and rights", node)
         else:
@@ -1418,6 +1452,32 @@ def generate_server_binding(manifest: dict[str, Any]) -> str:
     )
 
 
+def generate_kernel_dispatch_binding(manifest: dict[str, Any]) -> str:
+    methods = binding_methods(manifest)
+    cpp_keywords = {
+        "alignas", "alignof", "and", "and_eq", "asm", "atomic_cancel", "atomic_commit", "atomic_noexcept",
+        "auto", "bitand", "bitor", "bool", "break", "case", "catch", "char", "char8_t", "char16_t",
+        "char32_t", "class", "compl", "concept", "const", "consteval", "constexpr", "constinit",
+        "const_cast", "continue", "co_await", "co_return", "co_yield", "decltype", "default", "delete",
+        "do", "double", "dynamic_cast", "else", "enum", "explicit", "export", "extern", "false", "float",
+        "for", "friend", "goto", "if", "inline", "int", "long", "mutable", "namespace", "new",
+        "noexcept", "not", "not_eq", "nullptr", "operator", "or", "or_eq", "private", "protected",
+        "public", "register", "reinterpret_cast", "requires", "return", "short", "signed", "sizeof",
+        "static", "static_assert", "static_cast", "struct", "switch", "template", "this", "thread_local",
+        "throw", "true", "try", "typedef", "typeid", "typename", "union", "unsigned", "using", "virtual",
+        "void", "volatile", "wchar_t", "while", "xor", "xor_eq",
+    }
+    for method in methods:
+        method["handler_name"] = method["name"] + "_" if method["name"] in cpp_keywords else method["name"]
+    return render_template(
+        "kernel_dispatch.hpp.htt",
+        namespace=f"{manifest['library'].replace('.', '::')}::{manifest['protocol']}",
+        protocol=manifest["protocol"],
+        class_name=f"{cpp_name(manifest['protocol'])}KernelDispatcher",
+        methods=methods,
+    )
+
+
 RUST_KEYWORDS = {
     "as", "break", "const", "continue", "crate", "else", "enum", "extern", "false", "fn", "for", "if",
     "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self",
@@ -1663,6 +1723,8 @@ def command_generate(args: argparse.Namespace) -> int:
     artifact_path(output, manifest, "_types.hpp").write_text(header, encoding="utf-8")
     artifact_path(output, manifest, "_client.hpp").write_text(generate_client_binding(manifest), encoding="utf-8")
     artifact_path(output, manifest, "_server.hpp").write_text(generate_server_binding(manifest), encoding="utf-8")
+    artifact_path(output, manifest, "_kernel_dispatch.hpp").write_text(
+        generate_kernel_dispatch_binding(manifest), encoding="utf-8")
     uapi_macro = protocol_uapi_macro(manifest)
     scope = protocol_scope_value(manifest)
     uapi = render_template(

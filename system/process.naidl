@@ -2,8 +2,8 @@ library naos.system;
 
 include "fragments/memory_status.naidl";
 
-protocol Process @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1009") @revision(14) @features(0) @scope(9) @uapi_name("PROCESS") {
-    method wait @id(1) {
+protocol Process @uuid("d2f93089-a3e7-4eb4-92de-107693d00a57") @revision(1) @features(0) @scope(9) @uapi_name("PROCESS") {
+    method wait @id(1) @rights(process_wait) {
         u64 flags @id(1);
     } -> {
         i64 status @id(1);
@@ -22,13 +22,13 @@ protocol Process @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1009") @revision(14) @fe
         u64 text_pages @id(14);
         u64 resident_pages @id(15);
     };
-    method get_info @id(2) -> {
+    method get_info @id(2) @rights(process_inspect) -> {
         u64 pid @id(1);
         u64 parent_pid @id(2);
         u64 attributes @id(3);
         i64 return_value @id(4);
     };
-    method wait_children @id(3) {
+    method wait_children @id(3) @rights(process_wait) {
         i64 pid @id(1);
         u64 flags @id(2);
     } -> {
@@ -48,22 +48,22 @@ protocol Process @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1009") @revision(14) @fe
         u64 text_pages @id(14);
         u64 resident_pages @id(15);
     };
-    method get_job_control_info @id(4) -> {
+    method get_job_control_info @id(4) @rights(process_inspect) -> {
         i64 session @id(1);
         i64 process_group @id(2);
         i64 foreground_process_group @id(3);
         u64 has_controlling_tty @id(4);
     };
-    method set_session @id(5) -> {
+    method set_session @id(5) @rights(process_job_control) -> {
         i64 session @id(1);
     };
-    method get_process_group @id(6) -> {
+    method get_process_group @id(6) @rights(process_inspect) -> {
         i64 process_group @id(1);
     };
-    method set_process_group @id(7) {
+    method set_process_group @id(7) @rights(process_job_control) {
         i64 process_group @id(1);
     } ->;
-    method get_session @id(8) -> {
+    method get_session @id(8) @rights(process_inspect) -> {
         i64 session @id(1);
     };
     method get_controlling_terminal @id(9) -> {
@@ -71,7 +71,9 @@ protocol Process @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1009") @revision(14) @fe
         u64 generation @id(2);
         array<u8, 16> token @id(3);
     };
-    method start @id(10) ->;
+    // Idempotently start a deferred child. Repeated calls succeed after the
+    // first call commits, allowing callers to resolve a lost reply safely.
+    method start @id(10) @rights(process_start) ->;
     method get_status @id(11) @rights(process_inspect) {
         u64 size @id(1);
         handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(2);

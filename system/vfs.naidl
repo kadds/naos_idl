@@ -18,7 +18,7 @@ struct MountInfo {
 // Revision 2 removes the pre-issued NamespaceBinding from prepare_mount;
 // r7 workers submit their root NodeKey at commit and receive a binding only
 // after publication.
-protocol Vfs @uuid("2b9e3c2e-8c7d-4fb1-9e21-4c4b0e0a1021") @revision(2) @features(0) @scope(16) @uapi_name("VFS") @scope_name("VFS") {
+protocol Vfs @uuid("94fd4b22-528f-49e7-907e-428ad90aea9e") @revision(1) @features(0) @scope(16) @uapi_name("VFS") @scope_name("VFS") {
     method get_root @id(1) @rights(vfs_lookup) @concurrent -> {
         client_end<directory, transfer, move> root @id(1);
     };

@@ -8,7 +8,7 @@ use crate::{
     reject_request, reject_protocol_violation, reject_unsupported, validate_received_resource,
     validate_resource_slot, CallError, DispatchOutcome, FailInvocation, IncomingRequest,
     Invocation, MethodReply, OwnedHandle, ProtocolClientEndpoint, ProtocolServerEndpoint,
-    ReceivedResources, RawHandleGuard, ReplySink, ResourceTable,
+    ReceivedResources, RawHandleGuard, ReplySink, ResourceTransferBuilder,
 };
 #[cfg(feature = "naos")]
 use crate::server::serve_requests;
@@ -221,7 +221,7 @@ where
 {% endfor %}
 }
 
-{% macro encode_value(type_, expression, indent, __encoder="__encoder") -%}
+{% macro encode_value(type_, expression, indent, __encoder="__encoder", encoder_is_ref=false) -%}
 {% if type_.kind in primitive_kinds %}
 {{ indent }}{{ __encoder }}.put_{{ type_.kind }}({{ expression }})?;
 {% elif type_.kind in resource_kinds %}
@@ -230,44 +230,46 @@ where
 {{ indent }}{{ __encoder }}.put_u32({{ expression }} as u32)?;
 {% elif type_.kind == "array" %}
 {{ indent }}for __item in ({{ expression }}).iter() {
-{{ encode_value(type_.element, "*__item", indent ~ "    ", __encoder) }}{{ indent }}}
+{{ encode_value(type_.element, "*__item", indent ~ "    ", __encoder, true) }}{{ indent }}}
 {% elif type_.kind in named_structs %}
-{{ indent }}{{ expression }}.encode(&mut {{ __encoder }})?;
+{% if encoder_is_ref %}{{ indent }}({{ expression }}).encode(&mut *{{ __encoder }})?;
+{% else %}{{ indent }}({{ expression }}).encode(&mut {{ __encoder }})?;
+{% endif %}
 {% else %}
 {{ indent }}return Err(CodecError::InvalidMessage);
 {% endif %}
 {%- endmacro %}
 
-{% macro decode_into(type_, expression, indent, __decoder="__decoder") -%}
+{% macro decode_into(type_, expression, indent, __decoder="__decoder", decoder_is_ref=false) -%}
 {% if type_.kind in primitive_kinds %}
 {{ indent }}{{ expression }} = {{ __decoder }}.get_{{ type_.kind }}()?;
 {% elif type_.kind in resource_kinds %}
 {{ indent }}{{ expression }} = ResourceSlot::new({{ __decoder }}.get_u32()?).ok_or(CodecError::InvalidResource)?;
 {% elif type_.kind in named_structs and "values" in named_structs[type_.kind] %}
-{{ indent }}{{ expression }} = {{ rust_ident(type_.kind) }}::decode(&mut {{ __decoder }})?;
+{{ indent }}{{ expression }} = {{ rust_ident(type_.kind) }}::decode({% if decoder_is_ref %}{{ __decoder }}{% else %}&mut {{ __decoder }}{% endif %})?;
 {% elif type_.kind == "array" %}
 {{ indent }}for __item in ({{ expression }}).iter_mut() {
-{{ decode_into(type_.element, "*__item", indent ~ "    ", __decoder) }}{{ indent }}}
+{{ decode_into(type_.element, "*__item", indent ~ "    ", __decoder, decoder_is_ref) }}{{ indent }}}
 {% elif type_.kind in named_structs %}
-{{ indent }}{{ expression }} = {{ rust_ident(type_.kind) }}::decode(&mut {{ __decoder }})?;
+{{ indent }}{{ expression }} = {{ rust_ident(type_.kind) }}::decode({% if decoder_is_ref %}{{ __decoder }}{% else %}&mut {{ __decoder }}{% endif %})?;
 {% else %}
 {{ indent }}return Err(CodecError::InvalidMessage);
 {% endif %}
 {%- endmacro %}
 
-{% macro decode_value(type_, name, indent, __decoder="__decoder") -%}
+{% macro decode_value(type_, name, indent, __decoder="__decoder", decoder_is_ref=false) -%}
 {% if type_.kind in primitive_kinds %}
 {{ indent }}let mut {{ name }} = {{ __decoder }}.get_{{ type_.kind }}()?;
 {% elif type_.kind in resource_kinds %}
 {{ indent }}let mut {{ name }} = ResourceSlot::new({{ __decoder }}.get_u32()?).ok_or(CodecError::InvalidResource)?;
 {% elif type_.kind in named_structs and "values" in named_structs[type_.kind] %}
-{{ indent }}let {{ name }} = {{ rust_ident(type_.kind) }}::decode(&mut {{ __decoder }})?;
+{{ indent }}let {{ name }} = {{ rust_ident(type_.kind) }}::decode({% if decoder_is_ref %}{{ __decoder }}{% else %}&mut {{ __decoder }}{% endif %})?;
 {% elif type_.kind == "array" %}
 {{ indent }}let mut {{ name }} = [<{{ rust_type(type_.element, named_structs, "_") }} as Default>::default(); {{ type_.bound }}];
 {{ indent }}for __item in {{ name }}.iter_mut() {
-{{ decode_into(type_.element, "*__item", indent ~ "    ", __decoder) }}{{ indent }}}
+{{ decode_into(type_.element, "*__item", indent ~ "    ", __decoder, decoder_is_ref) }}{{ indent }}}
 {% elif type_.kind in named_structs %}
-{{ indent }}let {{ name }} = {{ rust_ident(type_.kind) }}::decode(&mut {{ __decoder }})?;
+{{ indent }}let {{ name }} = {{ rust_ident(type_.kind) }}::decode({% if decoder_is_ref %}{{ __decoder }}{% else %}&mut {{ __decoder }}{% endif %})?;
 {% else %}
 {{ indent }}return Err(CodecError::InvalidMessage);
 {% endif %}
@@ -394,10 +396,10 @@ pub struct {{ rust_ident(struct_.name) }} {
 {% endfor %}}
 impl {{ rust_ident(struct_.name) }} {
     pub fn encode(&self, __encoder: &mut Encoder<'_>) -> Result<(), CodecError> {
-{% for field_ in struct_.fields|sort(attribute="id") %}{{ encode_value(field_.type, "self." ~ rust_ident(field_.name), "        ") }}{% endfor %}        Ok(())
+{% for field_ in struct_.fields|sort(attribute="id") %}{{ encode_value(field_.type, "self." ~ rust_ident(field_.name), "        ", "__encoder", true) }}{% endfor %}        Ok(())
     }
     pub fn decode(__decoder: &mut Decoder<'_>) -> Result<Self, CodecError> {
-{% for field_ in struct_.fields|sort(attribute="id") %}{{ decode_value(field_.type, rust_ident(field_.name), "        ") }}{% endfor %}        Ok(Self {
+{% for field_ in struct_.fields|sort(attribute="id") %}{{ decode_value(field_.type, rust_ident(field_.name), "        ", "__decoder", true) }}{% endfor %}        Ok(Self {
 {% for field_ in struct_.fields|sort(attribute="id") %}            {{ rust_ident(field_.name) }},
 {% endfor %}        })
     }
@@ -436,7 +438,9 @@ pub fn encode_{{ message.name|lower }}{{ "<'a>" if message.lifetime else "" }}(
     __encoder.put_u32(value.{{ field_.cpp_name }}.len() as u32)?;
     __payload_cursor = __payload_cursor.checked_add({% if field_.type.kind == "vector" %}value.{{ field_.cpp_name }}.len().checked_mul({{ field_.element_size }}).ok_or(CodecError::Overflow)?{% else %}value.{{ field_.cpp_name }}.len(){% endif %}).ok_or(CodecError::Overflow)?;
 {% elif not field_.is_inline %}{{ encode_value(field_.type, "value." ~ field_.cpp_name, "    ") }}{% endif %}{% endfor %}{% for field_ in message.dynamic_fields %}{% if field_.type.kind == "bytes" %}    __encoder.put_bounded_bytes(value.{{ field_.cpp_name }}, {{ field_.type.bound }})?;
-{% elif field_.type.kind == "string" %}    __encoder.put_bounded_bytes(value.{{ field_.cpp_name }}.as_bytes(), {{ field_.type.bound }})?;
+{% elif field_.type.kind == "string" %}{% if field_.type.get("bound") is none %}    __encoder.put_bytes(value.{{ field_.cpp_name }}.as_bytes())?;
+{% else %}    __encoder.put_bounded_bytes(value.{{ field_.cpp_name }}.as_bytes(), {{ field_.type.bound }})?;
+{% endif %}
 {% elif field_.type.kind == "vector" %}    for __item in value.{{ field_.cpp_name }}.iter() {
 {{ encode_value(field_.type.element, "__item" if field_.type.element.kind in named_structs else "*__item", "        ") }}    }
 {% endif %}{% endfor %}    Ok(__encoder.written())
@@ -455,7 +459,7 @@ pub fn decode_{{ message.name|lower }}{{ "<'a>" if message.lifetime else "" }}(
         return Err(CodecError::InvalidMessage);
     }
     let mut __cursor = {{ message.name|upper }}_HEADER_BYTES;
-{% for field_ in message.dynamic_fields %}{% if field_.is_descriptor %}    if {{ field_.cpp_name }}_offset != __cursor || {{ field_.cpp_name }}_count > {{ field_.type.bound }} {
+{% for field_ in message.dynamic_fields %}{% if field_.is_descriptor %}    if {{ field_.cpp_name }}_offset != __cursor{% if field_.type.get("bound") is not none %} || {{ field_.cpp_name }}_count > {{ field_.type.bound }}{% endif %} {
         return Err(CodecError::BoundExceeded);
     }
     let {{ field_.cpp_name }}_count = {{ field_.cpp_name }}_count;
@@ -466,9 +470,10 @@ pub fn decode_{{ message.name|lower }}{{ "<'a>" if message.lifetime else "" }}(
         }
         payload_bytes / {{ field_.element_size }}
     }{% else %}__wire.len().saturating_sub(__cursor){% endif %};
-    if {{ field_.cpp_name }}_count > {{ field_.type.bound }} {
+{% if field_.type.get("bound") is not none %}    if {{ field_.cpp_name }}_count > {{ field_.type.bound }} {
         return Err(CodecError::BoundExceeded);
     }
+{% endif %}
 {% endif %}    let __end = __cursor.checked_add({% if field_.type.kind == "vector" %}{{ field_.cpp_name }}_count.checked_mul({{ field_.element_size }}).ok_or(CodecError::Overflow)?{% else %}{{ field_.cpp_name }}_count{% endif %}).ok_or(CodecError::Overflow)?;
     if __end > __wire.len() {
         return Err(CodecError::Truncated);
@@ -478,7 +483,7 @@ pub fn decode_{{ message.name|lower }}{{ "<'a>" if message.lifetime else "" }}(
 {% elif field_.type.kind == "vector" %}    let mut {{ field_.cpp_name }} = alloc::vec::Vec::with_capacity({{ field_.cpp_name }}_count);
     let mut {{ field_.cpp_name }}_decoder = Decoder::new(&__wire[__cursor..__end]);
     for _ in 0..{{ field_.cpp_name }}_count {
-{{ decode_value(field_.type.element, "__item", "        ", field_.cpp_name ~ "_decoder") }}        {{ field_.cpp_name }}.push(__item);
+{{ decode_value(field_.type.element, "__item", "        ", field_.cpp_name ~ "_decoder", false) }}        {{ field_.cpp_name }}.push(__item);
     }
     if !{{ field_.cpp_name }}_decoder.is_empty() {
         return Err(CodecError::InvalidMessage);
@@ -495,6 +500,214 @@ pub fn decode_{{ message.name|lower }}{{ "<'a>" if message.lifetime else "" }}(
 {{ validators(message) }}
 {% endfor %}
 {% endfor %}
+
+/// Validate a transport-owned request before admitting it to a ServiceKit
+/// handler. The transport contract is shared by every runtime; payload
+/// decoding and method-specific resource checks stay generated from this IDL.
+#[cfg(feature = "alloc")]
+pub fn validate_request_transport_resources(
+    request: &crate::transport::RpcRequestOwned,
+) -> Result<(), i64> {
+    match request.method_id {
+{% for method in methods %}        METHOD_{{ method.macro_name }} => {
+            let value = decode_{{ method.name }}_request(&request.payload).map_err(|_| -22_i64)?;
+            validate_{{ method.name }}_request_transport_resources(&value, &request.resources)
+                .map_err(|_| -22_i64)
+        }
+{% endfor %}        _ => Err(-38),
+    }
+}
+
+/// Typed handler implemented by cross-platform ServiceKit servers. Generated
+/// dispatch owns method routing, request decoding, schema resource checks,
+/// response encoding, and response resource checks. `Context` carries the
+/// transport request and server operations needed by a particular service.
+#[cfg(feature = "alloc")]
+#[allow(async_fn_in_trait)]
+pub trait {{ protocol }}ServiceKitHandler<Context> {
+    type Resource: crate::transport::RpcDispatchResource;
+{% for method in methods %}{% if method.oneway %}    async fn {{ method.name }}(&mut self, context: &mut Context, request: {{ method.request.name }}{{ "<'_>" if method.request.lifetime else "" }});
+{% else %}    async fn {{ method.name }}<'s>(
+        &'s mut self,
+        context: &mut Context,
+        request: {{ method.request.name }}{{ "<'_>" if method.request.lifetime else "" }},
+    ) -> Result<crate::transport::RpcMethodReply<{{ method.response.name }}{{ "<'s>" if method.response.lifetime else "" }}, Self::Resource>, crate::transport::RpcOutcome>;
+{% endif %}{% endfor %}}
+
+{% set request_lifetimes = namespace(has_any=false) %}
+{% for method in methods %}{% if method.request.lifetime %}{% set request_lifetimes.has_any = true %}{% endif %}{% endfor %}
+#[derive(Clone, Debug)]
+enum DecodedServiceKitMethod{% if request_lifetimes.has_any %}<'a>{% endif %} {
+{% for method in methods %}    {{ method.name|replace("_", " ")|title|replace(" ", "") }}(
+        {{ method.request.name }}{{ "<'a>" if method.request.lifetime else "" }},
+    ),
+{% endfor %}}
+
+/// A typed, resource-validated ServiceKit request. Its private method field
+/// prevents construction without going through the generated decoder.
+#[cfg(feature = "alloc")]
+#[derive(Clone, Debug)]
+pub struct DecodedServiceKitRequest{% if request_lifetimes.has_any %}<'a>{% endif %} {
+    method: DecodedServiceKitMethod{% if request_lifetimes.has_any %}<'a>{% endif %},
+}
+
+/// Decode and validate once so a service can retain the typed request across
+/// admission, scheduling, and handler dispatch.
+#[cfg(feature = "alloc")]
+pub fn decode_servicekit_request{% if request_lifetimes.has_any %}<'a>{% endif %}(
+    request: &crate::transport::RpcRequest{% if request_lifetimes.has_any %}<'a>{% else %}<'_>{% endif %},
+) -> Result<DecodedServiceKitRequest{% if request_lifetimes.has_any %}<'a>{% endif %}, crate::transport::RpcOutcome> {
+    use crate::transport::RpcOutcome;
+
+    let failure = |protocol_error| RpcOutcome {
+        execution: 0,
+        reason: 0,
+        protocol_error,
+    };
+    if request.protocol_uuid != PROTOCOL_UUID || request.revision != PROTOCOL_REVISION {
+        return Err(failure(-71));
+    }
+    let method = match request.method_id {
+{% for method in methods %}        METHOD_{{ method.macro_name }} => {
+            let value = decode_{{ method.name }}_request(request.payload)
+                .map_err(|_| failure(-22))?;
+            validate_{{ method.name }}_request_transport_resources(&value, request.resources)
+                .map_err(|_| failure(-22))?;
+            DecodedServiceKitMethod::{{ method.name|replace("_", " ")|title|replace(" ", "") }}(value)
+        }
+{% endfor %}        _ => return Err(failure(-38)),
+    };
+    Ok(DecodedServiceKitRequest { method })
+}
+
+/// Typed hook run after method decoding and request resource validation, but
+/// before the normal ServiceKit handler. Services use it for admission work
+/// that must happen in request order, such as reserving a write sequence or
+/// acquiring a lock before the request is handed to a task. Methods default to
+/// no-op so a service can override only the admission points it needs.
+#[cfg(feature = "alloc")]
+#[allow(async_fn_in_trait)]
+pub trait {{ protocol }}ServiceKitAdmission<Context> {
+    type Admission;
+{% for method in methods %}    async fn {{ method.name }}(
+        &mut self,
+        context: &mut Context,
+        request: &{{ method.request.name }}{{ "<'_>" if method.request.lifetime else "" }},
+    ) -> Result<Option<Self::Admission>, crate::transport::RpcOutcome> {
+        let _ = (context, request);
+        Ok(None)
+    }
+{% endfor %}}
+
+/// Decode, validate, and invoke the method-specific admission hook. The
+/// generated protocol switch owns method-ID routing; application hooks receive
+/// only typed requests. The ordinary `dispatch_servicekit` call may follow
+/// after the service has acquired its admission token or scheduled the request.
+#[cfg(feature = "alloc")]
+#[allow(async_fn_in_trait)]
+pub async fn admit_servicekit_request<Context, Admission>(
+    request: &DecodedServiceKitRequest{% if request_lifetimes.has_any %}<'_>{% endif %},
+    context: &mut Context,
+    admission: &mut Admission,
+) -> Result<Option<Admission::Admission>, crate::transport::RpcOutcome>
+where
+    Admission: {{ protocol }}ServiceKitAdmission<Context>,
+{
+    match &request.method {
+{% for method in methods %}        DecodedServiceKitMethod::{{ method.name|replace("_", " ")|title|replace(" ", "") }}(value) => {
+            admission.{{ method.name }}(context, value).await
+        }
+{% endfor %}    }
+}
+
+#[cfg(feature = "alloc")]
+#[allow(async_fn_in_trait)]
+pub async fn admit_servicekit<Context, Admission>(
+    request: &crate::transport::RpcRequest<'_>,
+    context: &mut Context,
+    admission: &mut Admission,
+) -> Result<Option<Admission::Admission>, crate::transport::RpcOutcome>
+where
+    Admission: {{ protocol }}ServiceKitAdmission<Context>,
+{
+    let decoded = decode_servicekit_request(request)?;
+    admit_servicekit_request(&decoded, context, admission).await
+}
+
+/// Dispatch a typed request produced by [`decode_servicekit_request`].
+#[cfg(feature = "alloc")]
+#[allow(async_fn_in_trait)]
+pub async fn dispatch_servicekit_request<Context, Handler>(
+    request: DecodedServiceKitRequest{% if request_lifetimes.has_any %}<'_>{% endif %},
+    context: &mut Context,
+    handler: &mut Handler,
+) -> crate::transport::RpcDispatchResult<Handler::Resource>
+where
+    Handler: {{ protocol }}ServiceKitHandler<Context>,
+{
+    use crate::transport::{RpcDispatchResult, RpcOutcome};
+
+    match request.method {
+{% for method in methods %}        DecodedServiceKitMethod::{{ method.name|replace("_", " ")|title|replace(" ", "") }}(value) => {
+{% if method.oneway %}            handler.{{ method.name }}(context, value).await;
+            RpcDispatchResult {
+                method_id: METHOD_{{ method.macro_name }},
+                outcome: RpcOutcome::SUCCESS,
+                payload: alloc::vec::Vec::new(),
+                resources: alloc::vec::Vec::new(),
+            }
+{% else %}            match handler.{{ method.name }}(context, value).await {
+                Err(outcome) => RpcDispatchResult {
+                    method_id: METHOD_{{ method.macro_name }},
+                    outcome,
+                    payload: alloc::vec::Vec::new(),
+                    resources: alloc::vec::Vec::new(),
+                },
+                Ok(reply) => {
+                    let descriptors: alloc::vec::Vec<_> = reply.resources.iter()
+                        .map(crate::transport::RpcDispatchResource::descriptor)
+                        .collect();
+                    if validate_{{ method.name }}_response_transport_resources(&reply.response, &descriptors).is_err() {
+                        return RpcDispatchResult::failure(METHOD_{{ method.macro_name }}, -22);
+                    }
+                    let payload = match crate::transport::encode_bounded(|wire| {
+                        encode_{{ method.name }}_response(&reply.response, wire)
+                    }) {
+                        Ok(payload) => payload,
+                        Err(_) => return RpcDispatchResult::failure(METHOD_{{ method.macro_name }}, -22),
+                    };
+                    RpcDispatchResult {
+                        method_id: METHOD_{{ method.macro_name }},
+                        outcome: RpcOutcome::SUCCESS,
+                        payload,
+                        resources: reply.resources,
+                    }
+                }
+            }
+{% endif %}        }
+{% endfor %}    }
+}
+
+/// Route one ServiceKit request to a typed handler and build its owned
+/// transport response. Wire errors become `EINVAL`; unknown methods become
+/// `ENOSYS`; handler outcomes pass through unchanged.
+#[cfg(feature = "alloc")]
+pub async fn dispatch_servicekit<Context, Handler>(
+    request: &crate::transport::RpcRequest<'_>,
+    context: &mut Context,
+    handler: &mut Handler,
+) -> crate::transport::RpcDispatchResult<Handler::Resource>
+where
+    Handler: {{ protocol }}ServiceKitHandler<Context>,
+{
+    match decode_servicekit_request(request) {
+        Ok(decoded) => dispatch_servicekit_request(decoded, context, handler).await,
+        Err(outcome) => crate::transport::RpcDispatchResult::failure(
+            request.method_id,
+            outcome.protocol_error,
+        ),
+    }
+}
 
 {% for method in methods %}
 #[cfg(feature = "naos")]
@@ -548,7 +761,7 @@ pub fn receive_{{ method.name }}<'a>(endpoint: &ProtocolServerEndpoint, wire: &'
 
 {% if method.oneway %}
 #[cfg(feature = "naos")]
-pub fn send_{{ method.name }}<'a>(target: &ProtocolClientEndpoint, value: &{{ method.request.name }}{{ "<'a>" if method.request.lifetime else "" }}, resources: ResourceTable<'_>, __wire: &mut [u8]) -> Result<(), CallError> {
+pub fn send_{{ method.name }}<'a>(target: &ProtocolClientEndpoint, value: &{{ method.request.name }}{{ "<'a>" if method.request.lifetime else "" }}, resources: ResourceTransferBuilder<'_>, __wire: &mut [u8]) -> Result<(), CallError> {
     let dispositions = resources.as_slice();
     validate_{{ method.name }}_request_resources(value, dispositions).map_err(CallError::Codec)?;
     let written = encode_{{ method.name }}_request(value, __wire).map_err(CallError::Codec)?;
@@ -570,7 +783,7 @@ pub fn send_{{ method.name }}<'a>(target: &ProtocolClientEndpoint, value: &{{ me
 }
 {% else %}
 #[cfg(feature = "naos")]
-pub fn submit_{{ method.name }}<'a>(target: &ProtocolClientEndpoint, value: &{{ method.request.name }}{{ "<'a>" if method.request.lifetime else "" }}, resources: ResourceTable<'_>, __wire: &mut [u8], operation_budget: u64) -> Result<Invocation, CallError> {
+pub fn submit_{{ method.name }}<'a>(target: &ProtocolClientEndpoint, value: &{{ method.request.name }}{{ "<'a>" if method.request.lifetime else "" }}, resources: ResourceTransferBuilder<'_>, __wire: &mut [u8], operation_budget: u64) -> Result<Invocation, CallError> {
     let dispositions = resources.as_slice();
     validate_{{ method.name }}_request_resources(value, dispositions).map_err(CallError::Codec)?;
     let written = encode_{{ method.name }}_request(value, __wire).map_err(CallError::Codec)?;
@@ -696,7 +909,7 @@ pub fn take_{{ method.name }}<'a>(invocation: &mut Invocation, wire: &'a mut [u8
 {% endif %}}
 
 #[cfg(feature = "naos")]
-pub fn reply_{{ method.name }}<'a>(responder: OwnedHandle, value: &{{ method.response.name }}{{ "<'a>" if method.response.lifetime else "" }}, resources: ResourceTable<'_>, __wire: &mut [u8]) -> Result<(), CallError> {
+pub fn reply_{{ method.name }}<'a>(responder: OwnedHandle, value: &{{ method.response.name }}{{ "<'a>" if method.response.lifetime else "" }}, resources: ResourceTransferBuilder<'_>, __wire: &mut [u8]) -> Result<(), CallError> {
     let dispositions = resources.as_slice();
     validate_{{ method.name }}_response_resources(value, dispositions).map_err(CallError::Codec)?;
     let written = encode_{{ method.name }}_response(value, __wire).map_err(CallError::Codec)?;
@@ -748,17 +961,25 @@ pub fn fail_{{ method.name }}(responder: OwnedHandle, execution: u32, reason: u3
 /// [`FailInvocation::domain`] using the generated `METHOD_X_ERROR_Y`
 /// constants below; transport-style failures use the explicit outcome/reason
 /// pairs.  A response may borrow from `self` (for example a scratch buffer);
-/// it cannot borrow from the request, so handlers copy what they keep.
+/// it cannot borrow from the request, so handlers copy what they keep. Methods
+/// with request resource slots also receive the validated incoming resource
+/// table, which they may consume when the protocol transfers ownership.
 
 #[cfg(feature = "naos")]
 pub trait {{ protocol }}Handler {
 {% for method in methods %}{% if method.oneway %}
     /// Oneway invocation: no responder exists and delivery failures are silent.
-    fn {{ method.name }}(&mut self, request: {{ method.request.name }}{{ "<'_>" if method.request.lifetime else "" }});
+    fn {{ method.name }}(
+        &mut self,
+        request: {{ method.request.name }}{{ "<'_>" if method.request.lifetime else "" }}{% if method.request_resources > 0 %},
+        request_resources: &mut ReceivedResources{% endif %},
+    );
 {% else %}
     fn {{ method.name }}<'s>(
         &'s mut self,
         request: {{ method.request.name }}{{ "<'_>" if method.request.lifetime else "" }},
+{% if method.request_resources > 0 %}        request_resources: &mut ReceivedResources,
+{% endif %}
     ) -> Result<MethodReply<'s, {{ method.response.name }}{{ "<'s>" if method.response.lifetime else "" }}>, FailInvocation>;
 {% endif %}{% endfor %}
 }
@@ -776,7 +997,7 @@ pub trait {{ protocol }}Handler {
 #[cfg(feature = "naos")]
 pub fn dispatch(
     handler: &mut dyn {{ protocol }}Handler,
-    incoming: IncomingRequest<'_>,
+    mut incoming: IncomingRequest<'_>,
     __reply_wire: &mut [u8],
 ) -> Result<DispatchOutcome, CallError> {
     match incoming.method_id {
@@ -793,7 +1014,7 @@ pub fn dispatch(
             if validate_{{ method.name }}_request_received_resources(&request, &incoming.resources).is_err() {
                 return Ok(DispatchOutcome::Rejected);
             }
-            handler.{{ method.name }}(request);
+            handler.{{ method.name }}(request{% if method.request_resources > 0 %}, &mut incoming.resources{% endif %});
             Ok(DispatchOutcome::Accepted)
         }
 {% else %}
@@ -804,7 +1025,7 @@ pub fn dispatch(
                 return reject_request(incoming, false);
             }
             match incoming.responder {
-                Some(mut __responder) => match handler.{{ method.name }}(request) {
+                Some(mut __responder) => match handler.{{ method.name }}(request{% if method.request_resources > 0 %}, &mut incoming.resources{% endif %}) {
                     Ok(__reply) => {
                         let __written = match encode_{{ method.name }}_response(&__reply.response, __reply_wire)
                         {

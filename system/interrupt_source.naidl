@@ -1,0 +1,28 @@
+library naos.system;
+
+// Owner-bound PCI MSI route. Blocking waits use the capability's universal
+// WAIT right/epoll; this method snapshots the coalesced event after readiness.
+struct InterruptEvent {
+    u64 sequence @id(1);
+    u32 flags @id(2); // bit 0=pending, bit 1=masked, bit 2=hardware outcome uncertain
+    u64 aml_namespace_generation @id(3);
+    u64 platform_topology_generation @id(4);
+    u64 pci_fabric_generation @id(5);
+};
+
+protocol InterruptSource @uuid("9b4c1fa2-8ba1-43e1-97f1-2d82bc4c88da") @revision(1) @features(0) @scope(38) @uapi_name("INTERRUPT_SOURCE") @scope_name("INTERRUPT_SOURCE") {
+    method bind @id(1) @rights(interrupt_source_bind) @errors(EAGAIN, ENOTSUP, EIO, EIDRM) ->;
+    method wait @id(2) @rights(interrupt_source_wait) @errors(EAGAIN, EIO, EIDRM) -> {
+        InterruptEvent event @id(1);
+        string firmware_version @id(2);
+    };
+    method set_mask @id(3) @rights(interrupt_source_mask) @errors(EINVAL, EAGAIN, EIO, EIDRM) {
+        u32 masked @id(1);
+    } ->;
+    method ack @id(4) @rights(interrupt_source_ack) @errors(EAGAIN, EALREADY, EIO, EIDRM) {
+        u64 sequence @id(1);
+    } -> {
+        InterruptEvent event @id(1);
+        string firmware_version @id(2);
+    };
+};
