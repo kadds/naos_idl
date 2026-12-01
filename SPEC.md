@@ -285,7 +285,7 @@ duplicate  transfer  wait  inspect
 | ServiceDirectory | service_directory_admin, service_directory_system_manager, service_directory_create_view |
 | Process | process_wait, process_inspect, process_job_control, process_start |
 | SystemStatus | system_status_inspect |
-| MemoryObject | memory_object_read, memory_object_write, memory_object_map, memory_object_info |
+| MemoryObject | memory_object_read, memory_object_write, memory_object_map, memory_object_info, memory_object_seal |
 | Display | display_writer |
 | BlockDevice | block_inspect, block_read, block_write, block_flush, block_discard |
 | VFS | vfs_lookup, vfs_mount, vfs_inspect |

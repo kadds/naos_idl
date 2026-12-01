@@ -25,4 +25,6 @@ protocol MemoryObject @uuid("6f047e16-9225-4d73-a192-3b7e8992e158") @revision(1)
     } -> {
         u64 count @id(1);
     };
+    // Freeze the entire object. Writable mappings must be removed first.
+    method seal @id(4) @rights(memory_object_seal) @errors(EACCES, EBUSY, ENOMEM, ENOTSUP) ->;
 };

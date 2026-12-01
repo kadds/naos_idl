@@ -116,6 +116,7 @@ NAMED_RIGHTS = {
     "memory_object_write": {"cpp": "NA_MEMORY_RIGHT_WRITE", "rust": None, "bit": 1 << 1},
     "memory_object_map": {"cpp": "NA_MEMORY_RIGHT_MAP", "rust": None, "bit": 1 << 2},
     "memory_object_info": {"cpp": "NA_MEMORY_RIGHT_INFO", "rust": None, "bit": 1 << 3},
+    "memory_object_seal": {"cpp": "NA_MEMORY_RIGHT_SEAL", "rust": None, "bit": 1 << 4},
     "display_writer": {"cpp": "NA_DISPLAY_RIGHT_WRITER", "rust": None, "bit": 1 << 3},
     "block_inspect": {"cpp": "NA_BLOCK_DEVICE_RIGHT_INSPECT", "rust": None, "bit": 1 << 13},
     "block_read": {"cpp": "NA_BLOCK_DEVICE_RIGHT_READ", "rust": None, "bit": 1 << 14},
