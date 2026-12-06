@@ -1,6 +1,21 @@
 library naos.system;
 
-protocol ServiceDirectory @uuid("b5288389-8043-4922-af12-a1f9eeb3c1a3") @revision(1) @features(0) @scope(10) @uapi_name("SERVICE_DIRECTORY") @scope_name("SERVICE_DIRECTORY") {
+struct PublicationSnapshot {
+    u64 publication_id @id(1);
+    u8 kind @id(2);
+    u8 binding @id(3);
+    array<u8, 16> protocol_uuid @id(4);
+    u64 revision @id(5);
+    u64 features @id(6);
+    u64 owner_pid @id(7);
+    u64 owner_instance @id(8);
+};
+
+struct UriGrantTable {
+    handle<memory_object, memory_object_read + memory_object_map + duplicate + transfer, duplicate> object @id(1);
+};
+
+protocol ServiceDirectory @uuid("b5288389-8043-4922-af12-a1f9eeb3c1a3") @revision(2) @features(0) @scope(10) @uapi_name("SERVICE_DIRECTORY") @scope_name("SERVICE_DIRECTORY") {
     method register @id(1) @max_bytes(65536) {
         handle<resource, transfer, move> service @id(1);
         string<65536> uri @id(2) @inline;
@@ -49,7 +64,7 @@ protocol ServiceDirectory @uuid("b5288389-8043-4922-af12-a1f9eeb3c1a3") @revisio
         string<65536> uri @id(6) @inline;
         reserved @id(3);
     } -> {
-        handle<resource, transfer, move> client @id(1);
+        handle<resource,,move> client @id(1);
         u64 revision @id(2);
         u64 features @id(3);
     };
@@ -59,5 +74,44 @@ protocol ServiceDirectory @uuid("b5288389-8043-4922-af12-a1f9eeb3c1a3") @revisio
         string<255> uri @id(1) @inline;
     } -> {
         handle<service_directory, transfer, move> view @id(1);
+    };
+    // Build a view from a fixed, kernel-validated table of typed URI grants.
+    method derive_view @id(9) @rights(service_directory_create_view) @max_bytes(512) @errors(EINVAL, EACCES, ENOMEM) {
+        u32 entry_count @id(1);
+        u32 table_bytes @id(2);
+        vector<UriGrantTable, 1> table @id(3);
+    } -> {
+        handle<service_directory, transfer, move> view @id(1);
+    };
+    method inspect_publication @id(10) @rights(service_directory_observe) @max_bytes(512) {
+        string<255> uri @id(1) @inline;
+    } -> {
+        PublicationSnapshot value @id(1);
+    };
+    method watch_publication @id(11) @rights(service_directory_observe) @max_bytes(512) {
+        string<255> uri @id(1) @inline;
+        u64 observed_publication_id @id(2);
+    } -> {
+        PublicationSnapshot value @id(1);
+    };
+    // Expected identity is checked atomically while selecting the listener.
+    method connect_expected @id(12) @max_bytes(65536) {
+        array<u8, 16> expected_uuid @id(1);
+        u64 requested_rights @id(2);
+        u64 requested_revision @id(4);
+        u64 requested_features @id(5);
+        string<65536> uri @id(6) @inline;
+        u64 expected_publication_id @id(7);
+        reserved @id(3);
+    } -> {
+        handle<resource,,move> client @id(1);
+        u64 revision @id(2);
+        u64 features @id(3);
+    };
+    method resolve_expected @id(13) @max_bytes(65536) {
+        string<65536> uri @id(1) @inline;
+        u64 expected_publication_id @id(2);
+    } -> {
+        handle<resource,,move> service @id(1);
     };
 };

@@ -1,0 +1,20 @@
+library naos.system;
+
+protocol ManagedServiceLauncher @uuid("24484543-5b1c-4375-8da4-0ee5cddfffc6") @revision(1) @features(0) @scope(45) @uapi_name("MANAGED_SERVICE_LAUNCHER") {
+    method prepare @id(1) @concurrent @max_bytes(65536) @errors(EINVAL, EACCES, ESTALE, EBUSY, ENOENT, ENOMEM, EIO, ETIMEDOUT) {
+        string<63> name @id(1);
+        u32 dependency_count @id(2);
+        bytes<33920> dependencies @id(3);
+        u64 deadline_ticks @id(4);
+    } -> {
+        u64 pid @id(1);
+        handle<process, transfer, move> process @id(2);
+    };
+    method open_session_terminal @id(2) @errors(EINVAL, EACCES, ESTALE, EBUSY, ENOMEM, EIO, ETIMEDOUT) {
+        u64 publication_id @id(1);
+        u64 deadline_ticks @id(2);
+    } -> {
+        handle<terminal_slave, transfer, move> slave @id(1);
+        handle<terminal_job_control, transfer, move> job_control @id(2);
+    };
+};

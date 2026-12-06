@@ -96,6 +96,11 @@ NAMED_RIGHTS = {
     "terminal_control": {"cpp": "NA_TERMINAL_RIGHT_CONTROL", "rust": None, "bit": 1 << 10},
     "terminal_watch": {"cpp": "NA_TERMINAL_RIGHT_WATCH", "rust": None, "bit": 1 << 11},
     "terminal_admin": {"cpp": "NA_TERMINAL_RIGHT_ADMIN", "rust": None, "bit": 1 << 12},
+    "terminal_console_master": {
+        "cpp": "NA_TERMINAL_RIGHT_CONSOLE_MASTER",
+        "rust": "sys::TERMINAL_RIGHT_CONSOLE_MASTER",
+        "bit": 1 << 13,
+    },
     "service_directory_admin": {"cpp": "NA_SERVICE_DIRECTORY_RIGHT_ADMIN", "rust": None, "bit": 1 << 1},
     "service_directory_system_manager": {
         "cpp": "NA_SERVICE_DIRECTORY_RIGHT_SYSTEM_MANAGER", "rust": None, "bit": 1 << 3,
@@ -105,10 +110,16 @@ NAMED_RIGHTS = {
         "rust": "sys::SERVICE_DIRECTORY_RIGHT_CREATE_VIEW",
         "bit": 1 << 4,
     },
+    "service_directory_observe": {
+        "cpp": "NA_SERVICE_DIRECTORY_RIGHT_OBSERVE",
+        "rust": "sys::SERVICE_DIRECTORY_RIGHT_OBSERVE",
+        "bit": 1 << 7,
+    },
     "process_wait": {"cpp": "NA_PROCESS_RIGHT_WAIT", "rust": None, "bit": 1 << 0},
     "process_inspect": {"cpp": "NA_PROCESS_RIGHT_INSPECT", "rust": None, "bit": 1 << 1},
     "process_job_control": {"cpp": "NA_PROCESS_RIGHT_JOB_CONTROL", "rust": None, "bit": 1 << 2},
     "process_start": {"cpp": "NA_PROCESS_RIGHT_START", "rust": None, "bit": 1 << 3},
+    "process_terminate": {"cpp": "NA_PROCESS_RIGHT_TERMINATE", "rust": None, "bit": 1 << 4},
     "system_status_inspect": {"cpp": "NA_SYSTEM_STATUS_RIGHT_INSPECT", "rust": None, "bit": 1 << 27},
     # Directional memory-object permissions: resource fields distinguish
     # read-only buffers from writable ones through these names.

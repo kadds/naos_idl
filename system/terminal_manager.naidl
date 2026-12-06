@@ -72,7 +72,7 @@ protocol TerminalManager @uuid("26848250-3a0d-475f-bdd7-aec0ca7c69ad") @revision
     // The physical console master is owned by consoled. Display access is a
     // separate framebuffer service; opening this terminal endpoint does not
     // grant access to display memory.
-    method open_console_master @id(5) @max_bytes(65536) {
+    method open_console_master @id(5) @rights(terminal_console_master) @max_bytes(65536) {
         u64 mode @id(1);
         reserved @id(2);
     } -> {

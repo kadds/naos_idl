@@ -1,0 +1,95 @@
+library naos.system;
+
+include "stream.naidl";
+include "directory.naidl";
+include "process.naidl";
+
+struct LaunchRoot {
+    client_end<directory, transfer, move> root @id(1);
+    client_end<directory, transfer, move> cwd @id(2);
+};
+
+struct LaunchStdio {
+    handle<resource, transfer, move> stream @id(1);
+};
+
+struct LaunchGrantTable {
+    handle<memory_object, memory_object_read + memory_object_map + memory_object_info, duplicate> object @id(1);
+};
+
+protocol BootLaunchControl @uuid("218d678c-517d-44b6-97ad-43f4e6b5a9aa") @revision(2) @features(0) @scope(44) {
+    // Dependency table: dependency_count entries encoded as LE u16 URI size,
+    // u64 requirement flags, then URI bytes (maximum 128 records / 33920 bytes).
+    // Flags are 0 for required dependencies and 1 for optional gates. These
+    // entries are URI contracts; publication IDs are resolved at launch time.
+    method prepare_early @id(1) {
+        u8 role @id(1); // 1 platformd, 2 pcied, 3 rootfsd
+        handle<memory_object, memory_object_read + memory_object_map + memory_object_info, duplicate> argv_env @id(2);
+        u32 dependency_count @id(3);
+        bytes<33920> dependencies @id(4);
+        handle<stream, transfer, move> stdin_stream @id(5);
+        handle<stream, transfer, move> stdout_stream @id(6);
+        handle<stream, transfer, move> stderr_stream @id(7);
+        u8 stdin_source @id(8);
+        u8 stdout_source @id(9);
+        u8 stderr_source @id(10);
+        u32 grant_count @id(11);
+        u8 derive_views @id(12);
+        vector<LaunchGrantTable, 1> grants @id(13);
+        u8 allow_process_spawn @id(14);
+    } -> {
+        handle<process, transfer, move> process @id(1);
+        u64 pid @id(2);
+        u64 instance_id @id(3);
+    };
+    method stage_profile @id(2) {
+        u32 generation @id(1);
+        u32 policy_id @id(2);
+        u8 profile_kind @id(3); // 1 daemon, 2 shell, 3 hook
+        u8 root_mode @id(4); // 0 none, 1 fresh root and cwd
+        u32 image_path_size @id(5);
+        bytes<4095> image_path @id(6);
+        u8 stdin_source @id(7); // 1 eof, 2 inherit
+        u8 stdout_source @id(8); // 1 klog, 2 inherit
+        u8 stderr_source @id(9); // 1 klog, 2 inherit
+        handle<memory_object, memory_object_read + memory_object_map + memory_object_info, duplicate> sealed_elf @id(10);
+        handle<memory_object, memory_object_read + memory_object_map + memory_object_info, duplicate> argv_env @id(11);
+        u32 dependency_count @id(12);
+        bytes<33920> dependencies @id(13);
+        u32 grant_count @id(14);
+        vector<LaunchGrantTable, 1> grants @id(15);
+    } ->;
+    method commit_profiles @id(3) {
+        u32 generation @id(1);
+        handle<process, inspect, duplicate> initd @id(2);
+        u32 profile_count @id(3);
+    } ->;
+    method prepare_system @id(4) {
+        u32 generation @id(1);
+        u32 policy_id @id(2);
+        handle<process, inspect, duplicate> initd @id(3);
+        u8 profile_kind @id(4);
+        u8 root_mode @id(5);
+        u8 stdin_source @id(6);
+        u8 stdout_source @id(7);
+        u8 stderr_source @id(8);
+        u32 dependency_count @id(9);
+        bytes<33920> dependencies @id(10);
+        vector<LaunchRoot, 1> roots @id(11);
+        vector<LaunchStdio, 3> stdio @id(12);
+        array<u8, 3> stdio_index @id(13);
+    } -> {
+        handle<process, transfer, move> process @id(1);
+        u64 pid @id(2);
+        u64 instance_id @id(3);
+    };
+    // Replace vfsd's minimal bootstrap directory with the configured boot
+    // manager namespace after it has parsed and validated the configset.
+    method activate_boot_manager @id(5) {
+        u32 grant_count @id(1);
+        u8 derive_views @id(2);
+        vector<LaunchGrantTable, 1> grants @id(3);
+    } -> {
+        handle<service_directory, transfer, move> directory @id(1);
+    };
+};

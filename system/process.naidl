@@ -27,6 +27,11 @@ protocol Process @uuid("d2f93089-a3e7-4eb4-92de-107693d00a57") @revision(1) @fea
         u64 parent_pid @id(2);
         u64 attributes @id(3);
         i64 return_value @id(4);
+        // PID allocation is monotonic for the boot lifetime. This explicit
+        // identity lets supervisors bind publications to one process instance.
+        u64 instance_id @id(5);
+        // 0 deferred, 1 started, 2 aborted before start.
+        u8 start_state @id(6);
     };
     method wait_children @id(3) @rights(process_wait) {
         i64 pid @id(1);
@@ -74,6 +79,11 @@ protocol Process @uuid("d2f93089-a3e7-4eb4-92de-107693d00a57") @revision(1) @fea
     // Idempotently start a deferred child. Repeated calls succeed after the
     // first call commits, allowing callers to resolve a lost reply safely.
     method start @id(10) @rights(process_start) ->;
+    // Only the actual parent receives this right on a child Process
+    // capability. It cannot be acquired by opening an arbitrary PID.
+    method terminate @id(14) @rights(process_terminate) @errors(EACCES, EINVAL, ENOENT) {
+        u8 mode @id(1);
+    } ->;
     method get_status @id(11) @rights(process_inspect) {
         u64 size @id(1);
         handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(2);

@@ -1,0 +1,10 @@
+library naos.system;
+
+protocol ConsoleFrontend @uuid("e46426a2-ece5-4e68-bf0f-34ac41ef8c19") @revision(1) @features(0) @scope(46) @uapi_name("CONSOLE_FRONTEND") {
+    method get_status @id(1) @errors(EIO) -> {
+        u32 rows @id(1);
+        u32 columns @id(2);
+        u8 display_online @id(3);
+        u8 input_online @id(4);
+    };
+};
