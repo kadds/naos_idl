@@ -32,6 +32,12 @@ struct BlockInfo {
     u64 medium_id @id(10);             // same value domain as BlockMediumInfo.medium_id; shared flush ordering domain
 };
 
+struct BlockDeviceReadRange {
+    u64 lba @id(1);
+    u64 block_count @id(2);
+    u64 buffer_offset @id(3);
+};
+
 protocol BlockDevice @uuid("7ab6e795-665b-49cb-b89b-c9e41a367b5d") @revision(1) @features(0) @scope(17) @uapi_name("BLOCK_DEVICE") @scope_name("BLOCK_DEVICE") {
     method get_info @id(1) @rights(block_inspect) @concurrent
             @errors(EIO, ENODEV) -> {
@@ -51,6 +57,16 @@ protocol BlockDevice @uuid("7ab6e795-665b-49cb-b89b-c9e41a367b5d") @revision(1) 
         u64 block_count @id(2);
         handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(3);
         u64 flags @id(4);
+    } ->;
+    // Submit several independent read ranges in one invocation. Each range
+    // obeys the ordinary per-transfer limits; offsets select disjoint output
+    // spans in the bounded MemoryObject view. The service may queue ranges
+    // concurrently and must finish all of them before replying.
+    method readv @id(6) @rights(block_read) @concurrent @max_bytes(4096)
+            @errors(EINVAL, EOPNOTSUPP, ENODEV, EIO) {
+        vector<BlockDeviceReadRange, 16> ranges @id(1);
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(2);
+        u64 flags @id(3);
     } ->;
     method write @id(3) @rights(block_write) @concurrent
             @errors(EINVAL, EOPNOTSUPP, ENODEV, EIO) {
