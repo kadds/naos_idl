@@ -14,13 +14,11 @@ protocol Process @uuid("d2f93089-a3e7-4eb4-92de-107693d00a57") @revision(1) @fea
         u64 peak_rss_pages @id(6);
         u64 page_size @id(7);
         u64 user_stack_pages @id(8);
-        u64 file_inputs @id(9);
-        u64 file_outputs @id(10);
-        u64 signals_delivered @id(11);
-        u64 voluntary_context_switches @id(12);
-        u64 involuntary_context_switches @id(13);
-        u64 text_pages @id(14);
-        u64 resident_pages @id(15);
+        u64 signals_delivered @id(9);
+        u64 voluntary_context_switches @id(10);
+        u64 involuntary_context_switches @id(11);
+        u64 text_pages @id(12);
+        u64 resident_pages @id(13);
     };
     method get_info @id(2) @rights(process_inspect) -> {
         u64 pid @id(1);
@@ -32,6 +30,8 @@ protocol Process @uuid("d2f93089-a3e7-4eb4-92de-107693d00a57") @revision(1) @fea
         u64 instance_id @id(5);
         // 0 deferred, 1 started, 2 aborted before start.
         u8 start_state @id(6);
+        // Set after a parent has waited for and reaped the process.
+        u8 reaped @id(7);
     };
     method wait_children @id(3) @rights(process_wait) {
         i64 pid @id(1);
@@ -45,13 +45,11 @@ protocol Process @uuid("d2f93089-a3e7-4eb4-92de-107693d00a57") @revision(1) @fea
         u64 peak_rss_pages @id(6);
         u64 page_size @id(7);
         u64 user_stack_pages @id(8);
-        u64 file_inputs @id(9);
-        u64 file_outputs @id(10);
-        u64 signals_delivered @id(11);
-        u64 voluntary_context_switches @id(12);
-        u64 involuntary_context_switches @id(13);
-        u64 text_pages @id(14);
-        u64 resident_pages @id(15);
+        u64 signals_delivered @id(9);
+        u64 voluntary_context_switches @id(10);
+        u64 involuntary_context_switches @id(11);
+        u64 text_pages @id(12);
+        u64 resident_pages @id(13);
     };
     method get_job_control_info @id(4) @rights(process_inspect) -> {
         i64 session @id(1);
@@ -84,6 +82,29 @@ protocol Process @uuid("d2f93089-a3e7-4eb4-92de-107693d00a57") @revision(1) @fea
     method terminate @id(14) @rights(process_terminate) @errors(EACCES, EINVAL, ENOENT) {
         u8 mode @id(1);
     } ->;
+    // POSIX wait4 uses this path when it needs owner-maintained file I/O
+    // counters for the child selected by waitpid(0/-1). The response always
+    // includes one inspect-only Process handle; when pid is zero (WNOHANG),
+    // it is the caller's own Process handle and must be ignored.
+    method wait_children_with_process_io @id(15) @rights(process_wait) {
+        i64 pid @id(1);
+        u64 flags @id(2);
+    } -> {
+        i64 status @id(1);
+        i64 pid @id(2);
+        u64 user_time_us @id(3);
+        u64 system_time_us @id(4);
+        u64 page_faults @id(5);
+        u64 peak_rss_pages @id(6);
+        u64 page_size @id(7);
+        u64 user_stack_pages @id(8);
+        u64 signals_delivered @id(9);
+        u64 voluntary_context_switches @id(10);
+        u64 involuntary_context_switches @id(11);
+        u64 text_pages @id(12);
+        u64 resident_pages @id(13);
+        handle<process, process_inspect + transfer, move> waited_process @id(14);
+    };
     method get_status @id(11) @rights(process_inspect) {
         u64 size @id(1);
         handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(2);
@@ -108,6 +129,11 @@ protocol Process @uuid("d2f93089-a3e7-4eb4-92de-107693d00a57") @revision(1) @fea
         u64 next_after_tid @id(1);
         u64 name_bytes @id(2);
         u64 name_required_bytes @id(3);
-        vector<ThreadStatus, 64> threads @id(4);
+        // Keep the fixed response below the largest kernel slab allocation;
+        // callers page through larger thread sets with next_after_tid.
+        vector<ThreadStatus, 32> threads @id(4);
+        u64 sample_sequence @id(5);
+        u64 sample_time_ns @id(6);
+        u64 clock_domain @id(7);
     };
 };

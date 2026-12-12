@@ -3,6 +3,7 @@
 
 #include "{{ protocol }}.hpp"
 #include "kernel/ipc/kernel_method_dispatch.hpp"
+#include "kernel/mm/new.hpp"
 
 namespace {{ namespace }}
 {
@@ -43,15 +44,34 @@ class {{ class_name }}
                         validate_{{ method.request_name }}_dispositions))
                     return handler.invalid_request();
 
-                {{ method.response_name }} response{};
-                ::capability::transfer_record_list response_resources(::memory::KernelCommonAllocatorV);
-                const auto result =
-                    handler.{{ method.handler_name }}(decoded, response, request_resources, response_resources);
-                return naos::ipc::kernel_dispatch::complete_method(
-                    state, result, response, std::move(response_resources),
-                    encode_{{ method.response_name }}, validate_{{ method.response_name }}_resources,
-                    validate_{{ method.response_name }}_resource_metadata,
-                    validate_{{ method.response_name }}_dispositions);
+                if constexpr (sizeof({{ method.response_name }}) > 4096)
+                {
+                    auto *response = ::memory::New<{{ method.response_name }}>(::memory::KernelCommonAllocatorV);
+                    if (response == nullptr)
+                        return NA_STATUS_RESOURCE_EXHAUSTED;
+                    ::capability::transfer_record_list response_resources(::memory::KernelCommonAllocatorV);
+                    const auto result =
+                        handler.{{ method.handler_name }}(decoded, *response, request_resources, response_resources);
+                    const auto status = naos::ipc::kernel_dispatch::complete_method(
+                        state, result, *response, std::move(response_resources),
+                        encode_{{ method.response_name }}, validate_{{ method.response_name }}_resources,
+                        validate_{{ method.response_name }}_resource_metadata,
+                        validate_{{ method.response_name }}_dispositions);
+                    ::memory::Delete(::memory::KernelCommonAllocatorV, response);
+                    return status;
+                }
+                else
+                {
+                    {{ method.response_name }} response{};
+                    ::capability::transfer_record_list response_resources(::memory::KernelCommonAllocatorV);
+                    const auto result =
+                        handler.{{ method.handler_name }}(decoded, response, request_resources, response_resources);
+                    return naos::ipc::kernel_dispatch::complete_method(
+                        state, result, response, std::move(response_resources),
+                        encode_{{ method.response_name }}, validate_{{ method.response_name }}_resources,
+                        validate_{{ method.response_name }}_resource_metadata,
+                        validate_{{ method.response_name }}_dispositions);
+                }
             }
 {% endif %}
 {% endfor %}

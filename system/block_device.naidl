@@ -38,6 +38,30 @@ struct BlockDeviceReadRange {
     u64 buffer_offset @id(3);
 };
 
+struct BlockDeviceMetrics {
+    // Cumulative service-admitted requests for this media generation. Byte
+    // totals include only successful complete operations. Per-operation times
+    // include request execution, and busy_time_ns is their sum, so it may
+    // exceed wall time when requests overlap. queue_depth is the count of
+    // admitted requests that have not completed yet.
+    u64 media_generation @id(1);
+    u64 read_ops @id(2);
+    u64 read_bytes @id(3);
+    u64 read_time_ns @id(4);
+    u64 write_ops @id(5);
+    u64 write_bytes @id(6);
+    u64 write_time_ns @id(7);
+    u64 discard_ops @id(8);
+    u64 discard_bytes @id(9);
+    u64 discard_time_ns @id(10);
+    u64 flush_ops @id(11);
+    u64 flush_time_ns @id(12);
+    u64 errors @id(13);
+    u64 inflight_requests @id(14);
+    u64 queue_depth @id(15);
+    u64 busy_time_ns @id(16);
+};
+
 protocol BlockDevice @uuid("7ab6e795-665b-49cb-b89b-c9e41a367b5d") @revision(1) @features(0) @scope(17) @uapi_name("BLOCK_DEVICE") @scope_name("BLOCK_DEVICE") {
     method get_info @id(1) @rights(block_inspect) @concurrent
             @errors(EIO, ENODEV) -> {
@@ -82,4 +106,8 @@ protocol BlockDevice @uuid("7ab6e795-665b-49cb-b89b-c9e41a367b5d") @revision(1) 
         u64 lba @id(1);
         u64 block_count @id(2);
     } ->;
+    // Cumulative owner-side I/O counters for this device generation.
+    method get_metrics @id(7) @rights(block_inspect) @concurrent -> {
+        BlockDeviceMetrics value @id(1);
+    };
 };

@@ -15,6 +15,65 @@ struct MountInfo {
     u64 device_id @id(5);              // stable pseudo st_dev assigned at commit
 };
 
+bits MountMetricsValidity @uapi_name("MOUNT_METRICS_VALID") {
+    OPERATIONS @id(1);
+    BYTES @id(2);
+    CACHE @id(4);
+    BLOCK_READ @id(8);
+    BLOCK_WRITE @id(16);
+    BLOCK_FLUSH @id(32);
+    ERRORS @id(64);
+    SAMPLE_TIME @id(128);
+};
+
+// Cumulative statistics owned by one mounted filesystem worker. `validity`
+// marks which groups the worker can currently report; counters are scoped to
+// backend_generation and are not inferred from VFS routing or log messages.
+// Operation counters count admitted Directory/File requests; read/write bytes
+// count successfully completed data bytes. `errors` counts failed filesystem
+// protocol operations; `backend_errors` counts failed BlockClient calls and
+// can overlap with `errors`. Cache misses count uncached read ranges, while
+// backend_*_ops count calls made by the filesystem adapter to BlockClient.
+struct MountMetrics {
+    u64 backend_generation @id(1);
+    u64 validity @id(2);
+    u64 open_ops @id(3);
+    u64 read_ops @id(4);
+    u64 read_bytes @id(5);
+    u64 write_ops @id(6);
+    u64 write_bytes @id(7);
+    u64 stat_ops @id(8);
+    u64 getdents_ops @id(9);
+    u64 cache_hits @id(10);
+    u64 cache_misses @id(11);
+    u64 backend_read_ops @id(12);
+    u64 backend_read_bytes @id(13);
+    u64 backend_read_time_ns @id(14);
+    u64 backend_write_ops @id(15);
+    u64 backend_write_bytes @id(16);
+    u64 backend_write_time_ns @id(17);
+    u64 backend_flush_ops @id(18);
+    u64 backend_flush_time_ns @id(19);
+    u64 errors @id(20);
+    u64 backend_errors @id(21);
+    u64 sample_sequence @id(22);
+    u64 sample_time_ns @id(23);
+    u64 clock_domain @id(24);
+};
+
+bits ProcessIoMetricsValidity @uapi_name("PROCESS_IO_METRICS_VALID") {
+    ACCOUNTED @id(1);
+};
+
+// Successful application-visible bytes handled by VFS/filesystem owners.
+// Counts include filesystem cache hits and are converted to 512-byte blocks
+// by the POSIX wait4 adapter after aggregating all active filesystem mounts.
+struct ProcessIoMetrics {
+    u64 validity @id(1);
+    u64 read_bytes @id(2);
+    u64 write_bytes @id(3);
+};
+
 // Revision 2 removes the pre-issued NamespaceBinding from prepare_mount;
 // r7 workers submit their root NodeKey at commit and receive a binding only
 // after publication.
@@ -52,5 +111,18 @@ protocol Vfs @uuid("94fd4b22-528f-49e7-907e-428ad90aea9e") @revision(1) @feature
         u64 mount_id @id(1);
     } -> {
         MountInfo value @id(1);
+    };
+    method get_mount_metrics @id(6) @rights(vfs_inspect) @errors(EINVAL, ENOENT, EIO, EOPNOTSUPP) {
+        u64 mount_id @id(1);
+    } -> {
+        MountMetrics value @id(1);
+    };
+    // The Process capability is the authorization token. vfsd verifies its
+    // kernel-reported parent_pid against the caller identity before reading
+    // or retiring per-process owner counters.
+    method get_process_io @id(7) @rights(vfs_inspect) @errors(EBUSY, EACCES, EIO) {
+        handle<process, process_inspect + transfer, duplicate> child @id(1);
+    } -> {
+        ProcessIoMetrics value @id(1);
     };
 };

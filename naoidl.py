@@ -121,6 +121,11 @@ NAMED_RIGHTS = {
     "process_start": {"cpp": "NA_PROCESS_RIGHT_START", "rust": None, "bit": 1 << 3},
     "process_terminate": {"cpp": "NA_PROCESS_RIGHT_TERMINATE", "rust": None, "bit": 1 << 4},
     "system_status_inspect": {"cpp": "NA_SYSTEM_STATUS_RIGHT_INSPECT", "rust": None, "bit": 1 << 27},
+    "system_status_process_list": {
+        "cpp": "NA_SYSTEM_STATUS_RIGHT_PROCESS_LIST", "rust": None, "bit": 1 << 42,
+    },
+    "system_info_inspect": {"cpp": "NA_SYSTEM_INFO_RIGHT_INSPECT", "rust": None, "bit": 1 << 40},
+    "system_info_publish": {"cpp": "NA_SYSTEM_INFO_RIGHT_PUBLISH", "rust": None, "bit": 1 << 41},
     # Directional memory-object permissions: resource fields distinguish
     # read-only buffers from writable ones through these names.
     "memory_object_read": {"cpp": "NA_MEMORY_RIGHT_READ", "rust": None, "bit": 1 << 0},
@@ -170,6 +175,9 @@ UAPI_DEFINED_RIGHTS = frozenset({
     "block_factory_inspect", "block_factory_acquire",
     "mount_ticket_control", "mutation_ticket_control",
     "system_status_inspect",
+    "system_status_process_list",
+    "system_info_inspect",
+    "system_info_publish",
     "pci_function_route_interrupt", "pci_function_read_config", "pci_function_grant_driver",
     "pci_function_open_bar", "pci_function_create_dma_domain", "pci_function_bind_device_resources",
     "pci_block_catalog_list", "pci_block_catalog_open",
@@ -1622,6 +1630,14 @@ def rust_binding_context(manifest: dict[str, Any]) -> dict[str, Any]:
     named_structs = {item["name"]: item for item in manifest["structs"]}
     named_structs.update({item["name"]: item for item in manifest["enums"]})
     named_sizes = named_type_sizes(manifest)
+    rust_structs = []
+    for struct_ in manifest["structs"]:
+        rust_struct = dict(struct_)
+        rust_struct["manual_default"] = any(
+            field_["type"]["kind"] == "array" and field_["type"]["bound"] > 32
+            for field_ in struct_["fields"]
+        )
+        rust_structs.append(rust_struct)
     scope = protocol_scope_value(manifest)
     methods = []
     for method in manifest["methods"]:
@@ -1650,7 +1666,7 @@ def rust_binding_context(manifest: dict[str, Any]) -> dict[str, Any]:
         **rust_protocol_descriptor_context(manifest),
         "methods": methods,
         "enums": manifest["enums"],
-        "structs": manifest["structs"],
+        "structs": rust_structs,
         "named_structs": named_structs,
         "named_sizes": named_sizes,
         "primitive_kinds": PRIMITIVE_SIZES,

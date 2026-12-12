@@ -1,0 +1,187 @@
+library naos.system;
+
+bits SystemInfoValidity @uapi_name("SYSTEM_INFO_VALIDITY") {
+    HAS_CPU_IDENTITY @id(1);
+    HAS_CPU_FEATURES @id(2);
+    HAS_CACHE_LINE @id(4);
+    HAS_TSC_FREQUENCY @id(8);
+    HAS_MEMORY_TOTALS @id(16);
+    HAS_UPTIME @id(32);
+    HAS_BOOT_ARGUMENTS @id(64);
+    HAS_BOOT_ID @id(128);
+    HAS_CPU_CACHE_TOPOLOGY @id(256);
+    HAS_MEMORY_RANGES @id(512);
+    HAS_PAGE_SIZES @id(1024);
+    HAS_PLATFORM_FIRMWARE @id(2048);
+    HAS_PLATFORM_PCI_TOPOLOGY @id(4096);
+    HAS_CPU_TOPOLOGY @id(8192);
+    HAS_INTERRUPT_CONTROLLER_STATUS @id(16384);
+    HAS_IOMMU_STATUS @id(32768);
+    HAS_BUILD_ID @id(65536);
+};
+
+struct PhysicalMemoryRange {
+    u64 base @id(1);
+    u64 length @id(2);
+    // kernel map_type_t value: available, reserved, ACPI, NVS, or bad RAM.
+    u64 kind @id(3);
+};
+
+struct CpuCacheInfo {
+    u64 level @id(1);
+    // CPUID cache type: 1=data, 2=instruction, 3=unified.
+    u64 kind @id(2);
+    u64 line_bytes @id(3);
+    u64 total_bytes @id(4);
+    u64 ways @id(5);
+    u64 sets @id(6);
+    u64 shared_logical_processors @id(7);
+    // Zero for SystemInfo.boot_cpu_caches; otherwise the online logical CPU.
+    u32 logical_cpu_id @id(8);
+};
+
+struct CpuTopologyEntry {
+    u32 firmware_uid @id(1);
+    u32 apic_id @id(2);
+    // Bit 0: firmware enabled. Bit 1: currently online in the kernel.
+    u32 state @id(3);
+    // UINT32_MAX means the source is unavailable (for example, an offline CPU).
+    u32 logical_cpu_id @id(4);
+    u32 numa_node_id @id(5);
+    u32 package_id @id(6);
+    u32 core_id @id(7);
+    u32 thread_id @id(8);
+    u32 family @id(9);
+    u32 model @id(10);
+    u32 stepping @id(11);
+    u32 max_basic_leaf @id(12);
+    u32 max_extended_leaf @id(13);
+    array<u8, 12> vendor @id(14);
+    array<u8, 48> brand @id(15);
+    u32 cpuid_1_ecx @id(16);
+    u32 cpuid_1_edx @id(17);
+    u32 cpuid_7_ebx @id(18);
+    u32 cpuid_ext_1_ecx @id(19);
+    u32 cpuid_ext_1_edx @id(20);
+    u32 topology_valid @id(21);
+    u32 cache_count @id(22);
+    u32 cache_truncated @id(23);
+    // Byte offset in read_cpu_topology's caller buffer; cache records follow
+    // the fixed CpuTopologyEntry array.
+    u64 cache_offset @id(24);
+    u32 cpuid_valid @id(25);
+};
+
+struct IommuProviderInfo {
+    // iommu::provider_kind: 1 = Intel VT-d, 2 = AMD-Vi.
+    u32 kind @id(1);
+    // na_status_t returned by provider initialization.
+    u32 status @id(2);
+    u32 state_uncertain @id(3);
+    // iommu::fault_delivery_mode: 0 = none, 1 = interrupt, 2 = polling.
+    u32 fault_delivery @id(4);
+    u32 selected_units @id(5);
+    u32 active_units @id(6);
+    u32 invalidation_ready_units @id(7);
+    u32 interrupt_remapping_units @id(8);
+    u32 default_deny_ready @id(9);
+    u64 firmware_generation @id(10);
+};
+
+struct SystemInfo {
+    u64 validity @id(1);
+    u64 cpu_count @id(2);
+    u64 page_size @id(3);
+    u64 physical_pages @id(4);
+    u64 usable_pages @id(5);
+    u64 reserved_pages @id(6);
+    u64 boot_cpu_family @id(7);
+    u64 boot_cpu_model @id(8);
+    u64 boot_cpu_stepping @id(9);
+    u64 boot_cpu_cache_line_bytes @id(10);
+    u64 boot_cpu_tsc_frequency_hz @id(11);
+    u64 boot_cpu_cpuid_1_ecx @id(12);
+    u64 boot_cpu_cpuid_1_edx @id(13);
+    u64 boot_cpu_cpuid_7_ebx @id(14);
+    u64 boot_cpu_cpuid_ext_1_ecx @id(15);
+    u64 boot_cpu_cpuid_ext_1_edx @id(16);
+    array<u8, 12> boot_cpu_vendor @id(17);
+    array<u8, 32> boot_cpu_model_name @id(18);
+    array<u8, 16> boot_cpu_model_name_tail @id(19);
+    u64 boot_cpu_max_basic_leaf @id(20);
+    u64 boot_cpu_max_extended_leaf @id(21);
+    u64 uptime_ns @id(22);
+    u64 boot_arguments_bytes @id(23);
+    u64 boot_arguments_truncated @id(24);
+    array<u8, 256> boot_arguments @id(25);
+    u64 boot_id @id(26);
+    array<CpuCacheInfo, 8> boot_cpu_caches @id(27);
+    u64 boot_cpu_cache_count @id(28);
+    u64 boot_cpu_cache_truncated @id(29);
+    array<u64, 3> supported_page_sizes @id(30);
+    u64 supported_page_size_count @id(31);
+    array<PhysicalMemoryRange, 32> physical_memory_ranges @id(32);
+    u64 physical_memory_range_count @id(33);
+    u64 physical_memory_ranges_truncated @id(34);
+    u32 acpi_revision @id(35);
+    u64 firmware_generation @id(36);
+    u64 aml_namespace_generation @id(37);
+    u64 platform_topology_generation @id(38);
+    u64 pci_fabric_generation @id(39);
+    u32 platform_health @id(40);
+    u32 pci_root_count @id(41);
+    // 1 denotes platformd; zero means no platform snapshot is available.
+    u32 platform_source @id(42);
+    u32 firmware_kind @id(43);
+    // Total MADT processor entries; records themselves come from read_cpu_topology.
+    u32 processor_count @id(44);
+    // Bit 0: APIC supported. Bit 1: x2APIC supported.
+    u32 local_apic_features @id(45);
+    // Bit 0: local APIC enabled on the sampling CPU. Bit 1: x2APIC mode.
+    u32 local_apic_state @id(46);
+    // Number of IOAPICs initialized by the kernel; zero if initialization is incomplete.
+    u32 io_apic_count @id(47);
+    u32 io_apic_initialized @id(48);
+    // 0 unavailable, 1 ready but disabled, 2 enabled, 3 state uncertain.
+    u32 interrupt_remapping_state @id(49);
+    array<IommuProviderInfo, 2> iommu_providers @id(50);
+    // Number of registered IOMMU providers that expose PCI MSI route operations.
+    u32 msi_routing_provider_count @id(51);
+    // GNU ELF SHA-1 build ID bytes; build_id_bytes is 20 when valid.
+    array<u8, 20> build_id @id(52);
+    u32 build_id_bytes @id(53);
+};
+
+// Static facts with an explicit source CPU plus the boot-time arguments and
+// monotonic uptime. boot_id is an opaque per-boot identifier sourced from the
+// kernel's entropy-backed firmware boot epoch. CPU topology and interrupt
+// controller/provider/build-id fields carry validity bits and remain unset
+// when their kernel or platform source is unavailable.
+protocol SystemInfo @uuid("c4ab451f-4562-4a67-a92e-723ba7284085") @revision(1) @features(0) @scope(25) @uapi_name("SYSTEM_INFO") @scope_name("SYSTEM_INFO") {
+    method get @id(1) @rights(system_info_inspect) -> {
+        SystemInfo value @id(1);
+    };
+    method publish_platform @id(2) @rights(system_info_publish) {
+        string firmware_version @id(1);
+        u32 firmware_kind @id(2);
+        u32 acpi_revision @id(3);
+        u64 aml_namespace_generation @id(4);
+        u64 platform_topology_generation @id(5);
+        u64 pci_fabric_generation @id(6);
+        u32 platform_health @id(7);
+        u32 pci_root_count @id(8);
+    } -> {};
+    // Write processor records followed by CpuCacheInfo records to caller-owned
+    // memory. Each topology record's cache_offset is relative to this buffer.
+    // A too-small buffer receives no writes and reports the exact required size.
+    method read_cpu_topology @id(3) @rights(system_info_inspect) @errors(EINVAL, ENOTSUP, ESTALE) {
+        u64 size @id(1);
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(2);
+    } -> {
+        u64 count @id(1);
+        u64 required_bytes @id(2);
+        u64 sample_sequence @id(3);
+        u64 sample_time_ns @id(4);
+        u64 cache_record_count @id(5);
+    };
+};

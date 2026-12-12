@@ -4,22 +4,37 @@ include "fragments/memory_status.naidl";
 
 struct ProcessHandle {
     u64 pid @id(1);
-    handle<process, process_inspect + transfer, move> process @id(2);
+    handle<process, inspect + process_inspect + transfer, move> process @id(2);
 };
 
 // Kernel-published, read-only memory/accounting snapshot. The capability is
 // acquired through ServiceDirectory; it is not a PID-based syscall.
 protocol SystemStatus @uuid("79161b22-61e2-4063-be19-757e9d731428") @revision(1) @features(0) @scope(24) @uapi_name("SYSTEM_STATUS") @scope_name("SYSTEM_STATUS") {
-    method get @id(1) @rights(system_status_inspect) -> {
+    method get @id(1) @rights(system_status_inspect) @errors(ENOMEM) -> {
         SystemStatus value @id(1);
     };
-    // Return a bounded, inspect-only snapshot of process capabilities. The
-    // cursor is a PID watermark; next_after_pid is zero when the snapshot is
-    // complete and nonzero when another page is available.
-    method list_processes @id(2) @rights(system_status_inspect) {
+    // Return a bounded, inspect-only snapshot of process capabilities. This
+    // method has a separate authority because it enumerates process objects;
+    // ordinary system-status inspection does not imply process-list access.
+    // The cursor is a PID watermark; next_after_pid is zero when complete.
+    method list_processes @id(2) @rights(system_status_process_list) {
         u64 after_pid @id(1);
     } -> {
         u64 next_after_pid @id(1);
         vector<ProcessHandle, 64> processes @id(2);
+    };
+    // Write one CpuStatus record per online CPU into a caller-owned,
+    // writable MemoryObject. Call get first to size the buffer from cpu_count.
+    // If size is too small, no records are written and required_bytes reports
+    // the complete buffer size.
+    method read_cpus @id(3) @rights(system_status_inspect) {
+        u64 size @id(1);
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(2);
+    } -> {
+        u64 count @id(1);
+        u64 required_bytes @id(2);
+        u64 sample_sequence @id(3);
+        u64 sample_time_ns @id(4);
+        u64 clock_domain @id(5);
     };
 };

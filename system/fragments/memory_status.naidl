@@ -6,37 +6,105 @@ library naos.system;
 bits SystemStatusFlag @uapi_name("SYSTEM_STATUS_FLAG") {
     HAS_SWAP @id(1);
     HAS_PAGE_CACHE @id(2);
+    HAS_RECLAIMABLE @id(4);
+    HAS_ALLOCATION_FAILURES @id(8);
+    HAS_BUDDY_STATS @id(16);
+    HAS_SLAB_STATS @id(32);
+    HAS_VM_COUNTERS @id(64);
+    HAS_ALLOCATION_FAILURE_ORDERS @id(128);
+    HAS_IPC_COUNTERS @id(256);
+    HAS_KERNEL_PAGE_ESTIMATE @id(512);
+    HAS_PHYSICAL_PAGE_CATEGORIES @id(1024);
+    HAS_DMA_PINNED_PAGES @id(2048);
+};
+
+bits ProcessStatusValidity @uapi_name("PROCESS_STATUS_VALIDITY") {
+    HAS_SAMPLE_TIME @id(1);
+    HAS_INSTANCE_ID @id(2);
+    HAS_START_TIME @id(4);
+    HAS_CAPABILITY_COUNT @id(8);
+    HAS_CONTEXT_SWITCHES @id(16);
+    HAS_IPC_CALLS @id(32);
+};
+
+bits ThreadStatusValidity @uapi_name("THREAD_STATUS_VALIDITY") {
+    HAS_CPU_AFFINITY @id(1);
+    HAS_RUNNABLE_TIME @id(2);
+    HAS_BLOCKED_TIME @id(4);
+    HAS_CONTEXT_SWITCHES @id(8);
+    HAS_WAIT_REASON @id(16);
+    HAS_WAKEUPS @id(32);
+    HAS_PAGE_FAULTS @id(64);
+    HAS_SYSCALLS @id(128);
+    HAS_PREEMPTIONS @id(256);
+    HAS_MIGRATIONS @id(512);
+    HAS_IPC_CALLS @id(1024);
+};
+
+bits CpuStatusValidity @uapi_name("CPU_STATUS_VALIDITY") {
+    HAS_CPU_TIME @id(1);
+    HAS_SCHEDULER_TIME @id(2);
+    HAS_SCHEDULER_COUNTERS @id(4);
+    HAS_INTERRUPT_COUNTERS @id(8);
+    HAS_RUNQUEUE @id(16);
+    HAS_WAKEUP_COUNTERS @id(32);
+    HAS_AUTOMATIC_LOAD_BALANCING @id(64);
+    HAS_IPC_COUNTERS @id(128);
+    // The round-robin scheduler counts expiration events; CFS ticks do not
+    // increment this counter. Automatic load balancing is currently disabled.
+    HAS_TIME_SLICE_EXPIRATIONS @id(256);
+};
+
+enum BlockReason @uapi_name("BLOCK_REASON") {
+    NONE @id(0);
+    IPC_SEND @id(1);
+    IPC_RECEIVE @id(2);
+    IPC_REPLY @id(3);
+    WAIT_SET @id(4);
+    NOTIFICATION @id(5);
+    MUTEX @id(6);
+    FUTEX @id(7);
+    SLEEP @id(8);
+    PAGE_FAULT @id(9);
+    IO @id(10);
+    OTHER @id(11);
 };
 
 struct ProcessStatus {
     u64 sample_sequence @id(1);
     u64 sample_time_us @id(2);
     u64 page_size @id(3);
-
     u64 pid @id(4);
     u64 parent_pid @id(5);
     u64 thread_count @id(6);
     u64 live_thread_count @id(7);
     u64 vma_count @id(8);
-
     u64 virtual_pages @id(9);
     u64 mapped_pages @id(10);
     u64 rss_pages @id(11);
     u64 private_pages @id(12);
     u64 shared_pages @id(13);
     u64 committed_pages @id(14);
-
     u64 anonymous_pages @id(15);
     u64 file_cache_pages @id(16);
     u64 kernel_stack_pages @id(17);
     u64 user_stack_pages @id(18);
-
     u64 page_faults @id(19);
     u64 peak_rss_pages @id(20);
     u64 user_time_us @id(21);
     u64 system_time_us @id(22);
     u64 name_bytes @id(23);
     u64 name_required_bytes @id(24);
+    u64 sample_time_ns @id(25);
+    u64 clock_domain @id(26);
+    u64 instance_id @id(27);
+    u64 start_time_ns @id(28);
+    u64 capability_count @id(29);
+    u64 context_switches @id(30);
+    u64 voluntary_context_switches @id(31);
+    u64 involuntary_context_switches @id(32);
+    u64 validity @id(33);
+    u64 ipc_calls @id(34);
 };
 
 struct ThreadStatus {
@@ -50,13 +118,90 @@ struct ThreadStatus {
     u64 system_time_us @id(8);
     u64 name_offset @id(9);
     u64 name_bytes @id(10);
+    u64 cpu_affinity_mask @id(11);
+    u64 runnable_time_ns @id(12);
+    u64 blocked_time_ns @id(13);
+    u64 context_switches @id(14);
+    u64 voluntary_context_switches @id(15);
+    u64 involuntary_context_switches @id(16);
+    u64 wait_reason @id(17);
+    u64 validity @id(18);
+    u64 page_faults @id(19);
+    u64 syscalls @id(20);
+    // Successfully admitted request/reply invocations initiated by this thread.
+    u64 ipc_calls @id(21);
+    u64 wakeups @id(22);
+    u64 preemptions @id(23);
+    u64 migrations_in @id(24);
+    u64 migrations_out @id(25);
+};
+
+struct CpuStatus {
+    u64 cpu_id @id(1);
+    u64 sample_time_ns @id(2);
+    u64 clock_domain @id(3);
+    u64 validity @id(4);
+    u64 user_time_ns @id(5);
+    u64 kernel_time_ns @id(6);
+    u64 irq_time_ns @id(7);
+    u64 idle_time_ns @id(8);
+    u64 scheduler_time_ns @id(9);
+    u64 context_switches @id(10);
+    u64 preemptions @id(11);
+    u64 migrations_in @id(12);
+    u64 migrations_out @id(13);
+    u64 interrupts @id(14);
+    u64 ipis @id(15);
+    u64 syscalls @id(16);
+    u64 page_faults @id(17);
+    u64 schedule_count @id(18);
+    u64 voluntary_switches @id(19);
+    u64 involuntary_switches @id(20);
+    u64 idle_entries @id(21);
+    u64 idle_exits @id(22);
+    u64 wakeup_local @id(23);
+    u64 wakeup_remote @id(24);
+    u64 reschedule_ipis @id(25);
+    u64 time_slice_expirations @id(26);
+    u64 runqueue_length @id(27);
+    u64 runqueue_wait_time_ns @id(28);
+    u64 load_balance_count @id(29);
+    u64 ipc_calls @id(30);
+    u64 ipc_replies @id(31);
+    u64 ipc_sends @id(32);
+    u64 ipc_receives @id(33);
+    u64 ipc_bytes_copied @id(34);
+    u64 ipc_capabilities_transferred @id(35);
+    u64 ipc_failures @id(36);
+    u64 ipc_timeouts @id(37);
+};
+
+bits SlabStatusValidity @uapi_name("SLAB_STATUS_VALIDITY") {
+    HAS_OBJECT_COUNTS @id(1);
+    HAS_OPERATION_COUNTERS @id(2);
+    HAS_ALLOCATION_FAILURES @id(3);
+    HAS_PER_CPU_CACHE_OCCUPANCY @id(4);
+};
+
+struct SlabCacheStatus {
+    array<u8, 32> name @id(1);
+    u64 object_size @id(2);
+    u64 active_objects @id(3);
+    u64 total_objects @id(4);
+    u64 empty_slabs @id(5);
+    u64 allocations @id(6);
+    u64 frees @id(7);
+    u64 validity @id(8);
+    u64 allocation_failures @id(9);
+    // Aggregate objects retained in all per-CPU slab magazines. This is a
+    // valid zero while the allocator has no per-CPU magazines.
+    u64 per_cpu_cache_objects @id(10);
 };
 
 struct SystemStatus {
     u64 sample_sequence @id(1);
     u64 sample_time_us @id(2);
     u64 page_size @id(3);
-
     // physical_pages includes firmware/boot-reserved memory. usable_pages
     // is the total exposed to normal allocation and is the `free` total.
     u64 physical_pages @id(4);
@@ -64,7 +209,6 @@ struct SystemStatus {
     u64 reserved_pages @id(6);
     u64 free_pages @id(7);
     u64 available_pages @id(8);
-
     u64 anonymous_pages @id(9);
     // Kernel file/page cache only. NaOS currently keeps filesystem data in
     // user-space services, so this is zero until a kernel cache exists.
@@ -75,23 +219,59 @@ struct SystemStatus {
     u64 reclaimable_pages @id(12);
     u64 kernel_reclaimable_pages @id(13);
     u64 kernel_unreclaimable_pages @id(14);
+    // Estimate only until physical-page ownership categories are tracked.
     u64 kernel_pages @id(15);
     u64 user_resident_pages @id(16);
     u64 user_committed_pages @id(17);
-
     u64 committed_pages @id(18);
     u64 commit_limit_pages @id(19);
-
-    // Swap is deliberately a reporting placeholder. NaOS currently has no
-    // swap implementation; HAS_SWAP must remain clear and these values zero.
+    // Swap is a deliberate ABI placeholder. NaOS has no swap backend yet.
     u64 swap_total_pages @id(20);
     u64 swap_free_pages @id(21);
     u64 swap_used_pages @id(22);
-
     u64 process_count @id(23);
     u64 thread_count @id(24);
     u64 vma_count @id(25);
     u64 page_faults @id(26);
     u64 allocation_failures @id(27);
     u64 flags @id(28);
+    // Nanosecond timestamp and clock domain are authoritative. clock_domain
+    // is 1 for a cross-CPU monotonic source, otherwise 2 + sampling CPU id.
+    u64 sample_time_ns @id(29);
+    u64 clock_domain @id(30);
+    u64 allocation_requests @id(31);
+    u64 requested_pages @id(32);
+    u64 buddy_max_order @id(33);
+    array<u64, 12> buddy_free_blocks @id(34);
+    array<u64, 12> buddy_allocations @id(35);
+    array<u64, 12> buddy_frees @id(36);
+    u64 cpu_count @id(37);
+    u64 cow_faults @id(38);
+    u64 tlb_shootdowns @id(39);
+    u64 tlb_shootdown_cpus @id(40);
+    // Last entry aggregates requests above the largest supported buddy order.
+    array<u64, 13> allocation_failures_by_order @id(41);
+    u64 slab_cache_count @id(42);
+    array<SlabCacheStatus, 32> slab_caches @id(43);
+    // Active DMA page mappings, including quarantined mappings; counts mappings, not unique frames.
+    u64 dma_mapped_pages @id(44);
+    // Subset of kernel_pages; do not add this value to the total.
+    u64 kernel_stack_pages @id(45);
+    u64 ipc_calls @id(46);
+    u64 ipc_replies @id(47);
+    u64 ipc_sends @id(48);
+    u64 ipc_receives @id(49);
+    u64 ipc_bytes_copied @id(50);
+    u64 ipc_capabilities_transferred @id(51);
+    u64 ipc_failures @id(52);
+    u64 ipc_timeouts @id(53);
+    u64 kernel_heap_pages @id(54);
+    u64 kernel_stack_owned_pages @id(55);
+    u64 page_table_pages @id(56);
+    u64 user_anonymous_owned_pages @id(57);
+    u64 shared_memory_owned_pages @id(58);
+    u64 kernel_other_pages @id(59);
+    // Unique managed physical frames retained by active or quarantined DMA mappings.
+    // This is a cross-cutting subset of the exclusive allocation categories.
+    u64 dma_unique_pinned_pages @id(60);
 };

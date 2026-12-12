@@ -7,6 +7,52 @@ library naos.internal;
 // idl/internal/fragments/node.naidl.
 include "fragments/node.naidl";
 
+struct MountMetrics {
+    u64 backend_generation @id(1);
+    u64 validity @id(2);
+    u64 open_ops @id(3);
+    u64 read_ops @id(4);
+    u64 read_bytes @id(5);
+    u64 write_ops @id(6);
+    u64 write_bytes @id(7);
+    u64 stat_ops @id(8);
+    u64 getdents_ops @id(9);
+    u64 cache_hits @id(10);
+    u64 cache_misses @id(11);
+    u64 backend_read_ops @id(12);
+    u64 backend_read_bytes @id(13);
+    u64 backend_read_time_ns @id(14);
+    u64 backend_write_ops @id(15);
+    u64 backend_write_bytes @id(16);
+    u64 backend_write_time_ns @id(17);
+    u64 backend_flush_ops @id(18);
+    u64 backend_flush_time_ns @id(19);
+    u64 errors @id(20);
+    u64 backend_errors @id(21);
+    u64 sample_sequence @id(22);
+    u64 sample_time_ns @id(23);
+    u64 clock_domain @id(24);
+};
+
+struct ProcessIoMetrics {
+    u64 backend_generation @id(1);
+    u64 read_bytes @id(2);
+    u64 write_bytes @id(3);
+};
+
+struct ProcessIoEntry {
+    u64 pid @id(1);
+    u64 read_bytes @id(2);
+    u64 write_bytes @id(3);
+};
+
+struct ProcessIoPage {
+    u64 backend_generation @id(1);
+    u64 next_after_pid @id(2);
+    u64 count @id(3);
+    array<ProcessIoEntry, 64> entries @id(4);
+};
+
 
 // vfsd -> worker binding and lifecycle entry point for one mount instance.
 protocol MountControl @uuid("8e63e77f-957a-4d19-9894-d080eba5028f") @revision(1) @features(0) @scope(21) @uapi_name("MOUNT_CONTROL") @scope_name("MOUNT_CONTROL") {
@@ -43,5 +89,31 @@ protocol MountControl @uuid("8e63e77f-957a-4d19-9894-d080eba5028f") @revision(1)
         NodeKey node @id(2);
         u64 name_size @id(3);
         bytes<255> name @id(4) @inline @length_field("name_size");
+    };
+    method get_metrics @id(7) @rights(mount_control) @errors(ENODEV, EIO) -> {
+        MountMetrics value @id(1);
+    };
+    method get_process_io @id(8) @rights(mount_control) @errors(ENODEV, EIO) {
+        u64 pid @id(1);
+    } -> {
+        ProcessIoMetrics value @id(1);
+    };
+    method take_process_io @id(9) @rights(mount_control) @errors(ENODEV, EIO) {
+        u64 pid @id(1);
+    } -> {
+        ProcessIoMetrics value @id(1);
+    };
+    // Stage the final value for VFS aggregation. Repeated calls are
+    // idempotent until finish_process_io commits the staged value.
+    method finish_process_io @id(10) @rights(mount_control) @errors(ENODEV, EIO) {
+        u64 pid @id(1);
+    } ->;
+    // Export the owner's process counters before shutdown so vfsd can retain
+    // final wait statistics after this worker and mount generation disappear.
+    // Entries are sorted by PID; count < 64 marks the final page.
+    method list_process_io @id(11) @rights(mount_control) @errors(ENODEV, EIO) {
+        u64 after_pid @id(1);
+    } -> {
+        ProcessIoPage value @id(1);
     };
 };

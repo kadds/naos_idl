@@ -390,10 +390,20 @@ impl Default for {{ rust_ident(enum_.name) }} {
 {% endfor %}
 
 {% for struct_ in structs %}
-#[derive(Clone, Copy, Debug, Default)]
-pub struct {{ rust_ident(struct_.name) }} {
+{% if struct_.manual_default %}#[derive(Clone, Copy, Debug)]
+{% else %}#[derive(Clone, Copy, Debug, Default)]
+{% endif %}pub struct {{ rust_ident(struct_.name) }} {
 {% for field_ in struct_.fields|sort(attribute="id") %}    pub {{ rust_ident(field_.name) }}: {{ rust_type(field_.type, named_structs, "_") }},
 {% endfor %}}
+{% if struct_.manual_default %}impl Default for {{ rust_ident(struct_.name) }} {
+    fn default() -> Self {
+        Self {
+{% for field_ in struct_.fields|sort(attribute="id") %}{% if field_.type.kind == "array" and field_.type.bound > 32 %}            {{ rust_ident(field_.name) }}: [Default::default(); {{ field_.type.bound }}],
+{% else %}            {{ rust_ident(field_.name) }}: Default::default(),
+{% endif %}{% endfor %}        }
+    }
+}
+{% endif %}
 impl {{ rust_ident(struct_.name) }} {
     pub fn encode(&self, __encoder: &mut Encoder<'_>) -> Result<(), CodecError> {
 {% for field_ in struct_.fields|sort(attribute="id") %}{{ encode_value(field_.type, "self." ~ rust_ident(field_.name), "        ", "__encoder", true) }}{% endfor %}        Ok(())
@@ -967,6 +977,10 @@ pub fn fail_{{ method.name }}(responder: OwnedHandle, execution: u32, reason: u3
 
 #[cfg(feature = "naos")]
 pub trait {{ protocol }}Handler {
+    /// Observe a decoded request whose handler returned a typed failure.
+    /// Implementations may use this for owner-local operation error counters.
+    fn on_handler_failure(&mut self) {}
+
 {% for method in methods %}{% if method.oneway %}
     /// Oneway invocation: no responder exists and delivery failures are silent.
     fn {{ method.name }}(
@@ -1047,6 +1061,7 @@ pub fn dispatch(
                         Ok(DispatchOutcome::Completed)
                     }
                     Err(__failure) => {
+                        handler.on_handler_failure();
                         __responder.fail(__failure).map_err(CallError::Status)?;
                         Ok(DispatchOutcome::Completed)
                     }
