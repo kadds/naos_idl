@@ -122,12 +122,18 @@ protocol File @uuid("b6368cf2-0033-4f64-84cd-db94696011e0") @revision(1) @featur
     // returned MemoryObject is an immutable read-only snapshot taken at
     // the admission linearization point; concurrent writes/truncates land
     // entirely before or after it, and later writes never affect the
-    // object.  generation identifies the snapshot version for diagnostics.
+    // object.  generation is a stable per-file content version: repeated
+    // snapshots without intervening writes/truncates return the same value,
+    // while each content or length mutation advances it.
+    // device/inode identify the source file independently of the newly
+    // created MemoryObject capability.
     // No new named right: materialize rides the same INVOKE-only surface
     // as the existing read/write methods.
     method materialize @id(17) @errors(EISDIR, EFBIG) -> {
         handle<memory_object, transfer, move> object @id(1);
         u64 length @id(2);
         u64 generation @id(3);
+        u64 device @id(4);
+        u64 inode @id(5);
     };
 };
