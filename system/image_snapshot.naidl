@@ -1,0 +1,27 @@
+library naos.system;
+
+struct ExecutableMapping {
+    u64 mapping_id @id(1);
+    u64 start @id(2);
+    u64 end @id(3);
+    u64 file_start @id(4);
+    u64 file_offset @id(5);
+    u64 file_bytes @id(6);
+    u64 load_bias @id(7);
+    // 0 anonymous, 1 unidentified backing, 2 immutable ELF with Build ID.
+    u8 source @id(8);
+    u8 build_id_size @id(9);
+    array<u8, 64> build_id @id(10);
+    u8 readable @id(11);
+};
+
+protocol ImageSnapshot @uuid("921f06db-7bc2-4843-97fa-d2e6259fc0b5") @revision(1) @features(0) @scope(48) {
+    method read_page @id(1) @rights(process_image_inspect) {
+        u32 cursor @id(1);
+        u32 limit @id(2);
+    } -> {
+        vector<ExecutableMapping, 6> entries @id(1);
+        u32 next_cursor @id(2);
+        u8 done @id(3);
+    };
+};

@@ -1,0 +1,28 @@
+library naos.system;
+
+protocol DebugSession @uuid("a8b17b4e-4820-45f4-9c4c-83d13b3cb401") @revision(1) @features(0) @scope(49) {
+    method take_event_reader @id(1) -> {
+        handle<event_reader, inspect + wait + transfer, move> reader @id(1);
+    };
+    method add_exec_breakpoint @id(2) {
+        u64 exec_generation @id(1);
+        u64 mapping_generation @id(2);
+        u64 mapping_id @id(3);
+        u8 build_id_size @id(4);
+        array<u8, 64> build_id @id(5);
+        u64 file_offset @id(6);
+        u64 tid @id(7);
+    } -> {
+        u64 breakpoint_id @id(1);
+    };
+    method remove_breakpoint @id(3) {
+        u64 breakpoint_id @id(1);
+    } ->;
+    method detach @id(4) ->;
+    method status @id(5) -> {
+        u32 state @id(1);
+        u32 end_reason @id(2);
+        u64 hits @id(3);
+        u64 dropped_hits @id(4);
+    };
+};

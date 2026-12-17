@@ -1,0 +1,27 @@
+library naos.system;
+
+protocol ProfileSession @uuid("a3f4c821-5b7e-4d9a-9c12-6e8f0a4b2d55") @revision(1) @features(0) @scope(54) {
+    method read_batch @id(1) {
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(1);
+        u64 offset @id(2);
+        u64 capacity_bytes @id(3);
+    } -> {
+        u64 written_bytes @id(1);
+        u64 records @id(2);
+        u64 dropped_samples @id(3);
+        u64 truncated_samples @id(4);
+        u64 next_record_bytes @id(5);
+        u8 state @id(6);
+        u8 stop_reason @id(7);
+    };
+    method stop @id(2) -> {
+        u8 stop_reason @id(1);
+    };
+    method status @id(3) -> {
+        u8 state @id(1);
+        u8 stop_reason @id(2);
+        u64 samples @id(3);
+        u64 dropped_samples @id(4);
+        u64 truncated_samples @id(5);
+    };
+};

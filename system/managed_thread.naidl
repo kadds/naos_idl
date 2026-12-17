@@ -1,0 +1,13 @@
+library naos.system;
+
+protocol ManagedThread @uuid("c3e708b5-19a4-4f63-91d8-4b72a9e5f505") @revision(1) @features(0) @scope(53) {
+    method start @id(1) -> {
+        u64 tid @id(1);
+    };
+    method status @id(2) -> {
+        u32 state @id(1);
+        u64 tid @id(2);
+        i64 exit_code @id(3);
+    };
+    method stop @id(3) ->;
+};

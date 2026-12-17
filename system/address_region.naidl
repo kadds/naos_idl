@@ -1,0 +1,15 @@
+library naos.system;
+
+protocol AddressRegion @uuid("6d4e21a9-8c35-4b71-a219-0e54f2d8c404") @revision(1) @features(0) @scope(52) {
+    method write @id(1) {
+        u64 offset @id(1);
+        vector<u8, 4096> data @id(2);
+    } ->;
+    method map @id(2) {
+        handle<memory_object, memory_object_read + memory_object_map + transfer, duplicate> object @id(1);
+        u64 object_offset @id(2);
+        u64 region_offset @id(3);
+        u64 length @id(4);
+        u32 permissions @id(5);
+    } ->;
+};

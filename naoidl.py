@@ -119,6 +119,11 @@ NAMED_RIGHTS = {
     "process_inspect": {"cpp": "NA_PROCESS_RIGHT_INSPECT", "rust": None, "bit": 1 << 1},
     "process_job_control": {"cpp": "NA_PROCESS_RIGHT_JOB_CONTROL", "rust": None, "bit": 1 << 2},
     "process_start": {"cpp": "NA_PROCESS_RIGHT_START", "rust": None, "bit": 1 << 3},
+    "process_image_inspect": {"cpp": "NA_PROCESS_RIGHT_IMAGE_INSPECT", "rust": None, "bit": 1 << 5},
+    "process_debug_observe": {"cpp": "NA_PROCESS_RIGHT_DEBUG_OBSERVE", "rust": None, "bit": 1 << 6},
+    "process_load_module": {"cpp": "NA_PROCESS_RIGHT_LOAD_MODULE", "rust": None, "bit": 1 << 7},
+    "process_profile": {"cpp": "NA_PROCESS_RIGHT_PROFILE", "rust": None, "bit": 1 << 8},
+    "process_profile_kernel": {"cpp": "NA_PROCESS_RIGHT_PROFILE_KERNEL", "rust": None, "bit": 1 << 9},
     "process_terminate": {"cpp": "NA_PROCESS_RIGHT_TERMINATE", "rust": None, "bit": 1 << 4},
     "system_status_inspect": {"cpp": "NA_SYSTEM_STATUS_RIGHT_INSPECT", "rust": None, "bit": 1 << 27},
     "system_status_process_list": {

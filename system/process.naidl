@@ -136,4 +136,52 @@ protocol Process @uuid("d2f93089-a3e7-4eb4-92de-107693d00a57") @revision(1) @fea
         u64 sample_time_ns @id(6);
         u64 clock_domain @id(7);
     };
+    method snapshot_images @id(16) @rights(process_image_inspect) -> {
+        handle<image_snapshot, inspect + process_image_inspect, move> snapshot @id(1);
+        u64 instance_id @id(2);
+        u64 exec_generation @id(3);
+        u64 mapping_generation @id(4);
+        u32 count @id(5);
+    };
+    method open_debug @id(17) @rights(process_debug_observe) {
+        u64 exec_generation @id(1);
+        u32 queue_capacity @id(2);
+        u64 lease_ns @id(3);
+    } -> {
+        handle<debug_session, inspect + wait, move> session @id(1);
+    };
+    method open_address_space @id(18) @rights(process_load_module) {
+        u64 exec_generation @id(1);
+    } -> {
+        handle<address_space, inspect, move> space @id(1);
+    };
+    method prepare_thread @id(19) @rights(process_load_module) {
+        u64 exec_generation @id(1);
+        u64 entry @id(2);
+        u64 stack_top @id(3);
+        u64 thread_pointer @id(4);
+        u64 start_arg @id(5);
+        handle<memory_object, transfer + memory_object_read + memory_object_map, duplicate> agent_module @id(6);
+        handle<memory_object, transfer + memory_object_read + memory_object_map, duplicate> bpf_object @id(7);
+        handle<event_reader, inspect + wait + transfer, move> event_reader @id(8);
+        handle<resource, transfer, move> result_channel @id(9);
+    } -> {
+        handle<managed_thread, inspect + wait, move> thread @id(1);
+    };
+    method open_profile @id(20) @rights(process_profile) {
+        u64 exec_generation @id(1);
+        u64 mapping_generation @id(2);
+        u32 sample_hz @id(3);
+        u64 duration_ns @id(4);
+        vector<u64, 64> tids @id(5);
+        vector<u32, 64> cpus @id(6);
+        u8 mode_mask @id(7);
+        u32 user_stack_bytes @id(8);
+        u16 kernel_max_frames @id(9);
+    } -> {
+        handle<profile_session, inspect + wait, move> session @id(1);
+        u64 exec_generation @id(2);
+        u64 mapping_generation @id(3);
+        u32 effective_sample_hz @id(4);
+    };
 };

@@ -1,0 +1,15 @@
+library naos.system;
+
+protocol EventReader @uuid("52c91a63-7f8a-4e20-b60b-18e6b4c3d902") @revision(1) @features(0) @scope(50) {
+    method read_events @id(1) {
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(1);
+        u64 offset @id(2);
+        u64 capacity_bytes @id(3);
+    } -> {
+        u64 written_bytes @id(1);
+        u64 next_record_bytes @id(2);
+        u64 dropped_hits @id(3);
+        u32 state @id(4);
+        u32 end_reason @id(5);
+    };
+};

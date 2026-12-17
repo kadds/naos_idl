@@ -1,0 +1,47 @@
+library naos.system;
+
+// The directory endpoint can grant access only to the caller's own image.
+// A control endpoint can revoke just the lease that created it.
+protocol ProcessObservation @uuid("269ab4b1-4e98-428b-9769-7cbd6f63a656") @revision(1) @features(0) @scope(47) {
+    method grant_images @id(1) {
+        u64 observer_instance @id(1);
+        u64 lease_ns @id(2);
+    } -> {
+        handle<process_observation, inspect, move> control @id(1);
+    };
+    method claim_images @id(2) {
+        u64 target_instance @id(1);
+    } -> {
+        handle<process, inspect + process_image_inspect, move> view @id(1);
+    };
+    method revoke @id(3) ->;
+    // Grant observation, debugging, module loading, and optional target-side JIT
+    // publish authority for the caller's current exec generation.
+    // flags: bit 0 = debug_observe, bit 1 = load_module, bit 2 = jit_authorize.
+    method grant_attach @id(4) {
+        u64 observer_instance @id(1);
+        u64 lease_ns @id(2);
+        u32 flags @id(3);
+    } -> {
+        handle<process_observation, inspect, move> control @id(1);
+    };
+    method claim_attach @id(5) {
+        u64 target_instance @id(1);
+    } -> {
+        handle<process, inspect + process_image_inspect, move> view @id(1);
+    };
+    // Grant independent per-process CPU profiling authority (never grants BPF/debug/load/JIT).
+    // flags: bit 0 = profile_user, bit 1 = profile_kernel.
+    method grant_profile @id(6) {
+        u64 observer_instance @id(1);
+        u64 lease_ns @id(2);
+        u32 flags @id(3);
+    } -> {
+        handle<process_observation, inspect, move> control @id(1);
+    };
+    method claim_profile @id(7) {
+        u64 target_instance @id(1);
+    } -> {
+        handle<process, inspect + process_image_inspect, move> view @id(1);
+    };
+};

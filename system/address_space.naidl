@@ -1,0 +1,11 @@
+library naos.system;
+
+protocol AddressSpace @uuid("9f2b6c17-34d1-4a8e-8f12-7c90e4b1a303") @revision(1) @features(0) @scope(51) {
+    method reserve @id(1) {
+        u64 size @id(1);
+        u64 align @id(2);
+    } -> {
+        handle<address_region, inspect, move> region @id(1);
+        u64 base_address @id(2);
+    };
+};
