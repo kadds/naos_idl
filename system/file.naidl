@@ -2,6 +2,7 @@ library naos.system;
 
 // POSIX stat wire shape shared with Directory via idl/system/fragments/stat.naidl.
 include "fragments/stat.naidl";
+include "fragments/metadata.naidl";
 
 
 struct IOVLayout {
@@ -136,4 +137,7 @@ protocol File @uuid("b6368cf2-0033-4f64-84cd-db94696011e0") @revision(1) @featur
         u64 device @id(4);
         u64 inode @id(5);
     };
+    method set_metadata @id(18) @errors(EINVAL, EOPNOTSUPP, EROFS) {
+        MetadataUpdate update @id(1);
+    } ->;
 };

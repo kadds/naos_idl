@@ -1,0 +1,13 @@
+library naos.system;
+
+// Select mode (bit 0), access time (bit 1), and modification time (bit 2).
+// A timestamp consists of signed seconds since the Unix epoch and a
+// nanosecond remainder in the range [0, 1_000_000_000).
+struct MetadataUpdate {
+    u64 mask @id(1);
+    u32 mode @id(2);
+    i64 access_seconds @id(3);
+    i64 access_nanoseconds @id(4);
+    i64 modify_seconds @id(5);
+    i64 modify_nanoseconds @id(6);
+};

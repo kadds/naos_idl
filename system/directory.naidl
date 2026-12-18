@@ -2,6 +2,7 @@ library naos.system;
 
 // POSIX stat wire shape shared with File via idl/system/fragments/stat.naidl.
 include "fragments/stat.naidl";
+include "fragments/metadata.naidl";
 
 
 protocol Directory @uuid("ea2194ae-079c-44ea-bf44-5d31a50d50f1") @revision(1) @features(0) @scope(3) @uapi_name("DIRECTORY") {
@@ -127,5 +128,10 @@ protocol Directory @uuid("ea2194ae-079c-44ea-bf44-5d31a50d50f1") @revision(1) @f
         bytes<4095> first @id(5) @inline @length_field("first_size");
         bytes<4095> second @id(6) @inline @length_field("second_size");
     } ->;
-    reserved @uapi_name("DIRECTORY_SET_METADATA") @id(19);
+    method set_metadata @id(19) @errors(EINVAL, ENOENT, ENOTDIR, EOPNOTSUPP, EROFS) {
+        u64 flags @id(1); // bit 0 = NOFOLLOW
+        MetadataUpdate update @id(2);
+        u64 path_size @id(3);
+        bytes<4095> path @id(4) @inline @length_field("path_size");
+    } ->;
 };
