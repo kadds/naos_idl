@@ -1,0 +1,25 @@
+library naos.system;
+
+// Layer-2 Ethernet frame device. Each call maps the caller's bounded
+// MemoryObject directly; no payload bytes are copied through IPC control frames.
+protocol NetworkDevice @uuid("6d1a4b92-3c8e-4f7a-9b21-e5c0a8d4f317") @revision(1) @features(0) @scope(57) @uapi_name("NETWORK_DEVICE") @scope_name("NETWORK_DEVICE") {
+    method get_info @id(1) @errors(EIO) {
+    } -> {
+        array<u8, 6> mac @id(1);
+        u32 mtu @id(2);
+        u32 link_up @id(3);
+    };
+    method transmit @id(2) @max_bytes(4096) @errors(EINVAL, EACCES, EAGAIN, EIO) {
+        u64 size @id(1);
+        handle<memory_object, memory_object_read + memory_object_map + transfer, duplicate> buffer @id(2);
+    } -> {
+        u64 count @id(1);
+    };
+    method receive @id(3) @max_bytes(4096) @errors(EINVAL, EACCES, EAGAIN, EIO) {
+        u64 size @id(1);
+        u64 flags @id(2);
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(3);
+    } -> {
+        u64 count @id(1);
+    };
+};

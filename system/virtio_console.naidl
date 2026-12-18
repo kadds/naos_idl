@@ -1,0 +1,46 @@
+library naos.system;
+
+// VirtioConsolePortInfo.flags bits:
+//   bit 0 (1): port is currently open
+//   bit 1 (2): host connected
+//   bit 2 (4): console port (VIRTIO_CONSOLE_CONSOLE_PORT)
+//   bit 3 (8): kernel_log bridge attached
+struct VirtioConsolePortInfo {
+    u32 port_id @id(1);
+    u32 flags @id(2);
+    u32 name_len @id(3);
+    array<u8, 32> name @id(4);
+};
+
+// Multiport VirtIO console control and dynamic port access.
+// Each open_port call returns a bidirectional Stream capability for that port.
+protocol VirtioConsole @uuid("4f8c2a19-7d3e-4b61-a509-2c8e1f6d9b42") @revision(1) @features(0) @scope(58) @uapi_name("VIRTIO_CONSOLE") @scope_name("VIRTIO_CONSOLE") {
+    method get_info @id(1) @errors(EIO) {
+    } -> {
+        u32 max_ports @id(1);
+        u32 multiport @id(2);
+        u32 cols @id(3);
+        u32 rows @id(4);
+    };
+    method list_ports @id(2) @max_bytes(4096) @errors(EINVAL, EIO) {
+        u32 offset @id(1);
+        u32 limit @id(2);
+    } -> {
+        u32 total @id(1);
+        vector<VirtioConsolePortInfo, 16> ports @id(2);
+    };
+    method open_port @id(3) @errors(EINVAL, ENODEV, EBUSY, EIO) {
+        u32 port_id @id(1);
+        u32 flags @id(2);
+    } -> {
+        handle<stream, transfer, move> stream @id(1);
+    };
+    method close_port @id(4) @errors(EINVAL, ENODEV, EIO) {
+        u32 port_id @id(1);
+    } ->;
+    method send_control @id(5) @errors(EINVAL, ENODEV, EOPNOTSUPP, EIO) {
+        u32 port_id @id(1);
+        u16 event @id(2);
+        u16 value @id(3);
+    } ->;
+};

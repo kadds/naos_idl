@@ -1,0 +1,11 @@
+library naos.system;
+
+// One service URI per device class. The private driver directory remains in pcied.
+protocol VirtioDeviceAccess @uuid("a8b0be2f-68f8-4b2b-95ab-05533bd6ef10") @revision(1) @features(0) @scope(55) @uapi_name("VIRTIO_DEVICE_ACCESS") @scope_name("VIRTIO_DEVICE_ACCESS") {
+    method open @id(1) @errors(ENODEV, EIO, EACCES) {
+        u32 index @id(1);
+    } -> {
+        u64 generation @id(1);
+        handle<resource, transfer, move> endpoint @id(2);
+    };
+};

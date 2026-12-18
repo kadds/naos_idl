@@ -1,0 +1,12 @@
+library naos.system;
+
+// Raw device input. Each successful call initializes only buffer[0..count].
+protocol EntropySource @uuid("93110ce4-319a-4bf0-a1aa-f30c48e9c662") @revision(1) @features(0) @scope(56) @uapi_name("ENTROPY_SOURCE") @scope_name("ENTROPY_SOURCE") {
+    method read @id(1) @max_bytes(4096) @errors(EINVAL, EACCES, EIO) {
+        u64 size @id(1);
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(2);
+    } -> {
+        u64 source_id @id(1);
+        u64 count @id(2);
+    };
+};
