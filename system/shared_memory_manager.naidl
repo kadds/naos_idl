@@ -1,0 +1,20 @@
+library naos.system;
+
+// POSIX named shared memory control plane. The returned object is the data
+// plane; opening read-only strips memory_object_write before transfer.
+protocol SharedMemoryManager @uuid("d4a6f2c8-1e37-4b90-a5d2-7c9e3f1b6a48") @revision(1) @features(0) @scope(61) @uapi_name("SHARED_MEMORY_MANAGER") @scope_name("SHARED_MEMORY_MANAGER") {
+    // open_flags follows POSIX O_RDONLY/O_RDWR/O_CREAT/O_EXCL/O_TRUNC values
+    // translated by mlibc. Name accepts one optional leading '/' and forbids
+    // interior slashes, "." and "..".
+    method open @id(1) @max_bytes(512) @errors(EEXIST, ENOENT, EINVAL, EACCES, ENOSPC, ENOMEM) {
+        bytes<256> name @id(1) @inline;
+        u32 open_flags @id(2);
+        u32 mode @id(3);
+    } -> {
+        handle<memory_object, memory_object_read + memory_object_map + transfer, duplicate> object @id(1);
+        u64 size @id(2);
+    };
+    method unlink @id(2) @max_bytes(512) @errors(ENOENT, EINVAL, EACCES) {
+        bytes<256> name @id(1) @inline;
+    } ->;
+};

@@ -140,4 +140,13 @@ protocol File @uuid("b6368cf2-0033-4f64-84cd-db94696011e0") @revision(1) @featur
     method set_metadata @id(18) @errors(EINVAL, EOPNOTSUPP, EROFS) {
         MetadataUpdate update @id(1);
     } ->;
+    // BSD advisory whole-file lock shared across dup/fork descriptions.
+    // operation: 1 = LOCK_SH, 2 = LOCK_EX, 3 = LOCK_UN
+    // flags: bit 0 = LOCK_NB
+    // The PRD draft numbered this method 15; ids 1..18 were already frozen
+    // by the filesystem migration, so the next free ordinal is used.
+    method flock @id(19) @errors(EWOULDBLOCK, EINTR, EINVAL, EBADF) {
+        u32 operation @id(1);
+        u32 flags @id(2);
+    } ->;
 };

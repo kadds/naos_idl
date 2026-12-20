@@ -153,6 +153,7 @@ NAMED_RIGHTS = {
     "block_factory_acquire": {"cpp": "NA_BLOCK_DEVICE_FACTORY_RIGHT_ACQUIRE", "rust": None, "bit": 1 << 24},
     "mount_ticket_control": {"cpp": "NA_MOUNT_TICKET_RIGHT_CONTROL", "rust": None, "bit": 1 << 25},
     "mutation_ticket_control": {"cpp": "NA_MUTATION_TICKET_RIGHT_CONTROL", "rust": None, "bit": 1 << 26},
+    "rtc_admin": {"cpp": "NA_RTC_RIGHT_ADMIN", "rust": "sys::RTC_RIGHT_ADMIN", "bit": 1 << 43},
     "pci_function_route_interrupt": {"cpp": "NA_PCI_FUNCTION_RIGHT_ROUTE_INTERRUPT", "rust": None, "bit": 1 << 28},
     "pci_function_read_config": {"cpp": "NA_PCI_FUNCTION_RIGHT_READ_CONFIG", "rust": None, "bit": 1 << 33},
     "pci_function_grant_driver": {"cpp": "NA_PCI_FUNCTION_RIGHT_GRANT_DRIVER", "rust": None, "bit": 1 << 34},
@@ -255,13 +256,17 @@ def protocol_scope_registry() -> dict[str, tuple[str, int]]:
 # names are hard compile errors so manifests never contradict abi.h.
 ERRNO_VALUES = {
     "EPERM": 1, "ENOENT": 2, "ESRCH": 3, "EINTR": 4, "EIO": 5, "ENXIO": 6, "E2BIG": 7,
-    "ENOEXEC": 8, "EBADF": 9, "ECHILD": 10, "EAGAIN": 11, "ENOMEM": 12, "EACCES": 13,
+    "ENOEXEC": 8, "EBADF": 9, "ECHILD": 10, "EAGAIN": 11, "EWOULDBLOCK": 11, "ENOMEM": 12, "EACCES": 13,
     "EFAULT": 14, "ENOTBLK": 15, "EBUSY": 16, "EEXIST": 17, "EXDEV": 18, "ENODEV": 19,
     "ENOTDIR": 20, "EISDIR": 21, "EINVAL": 22, "ENFILE": 23, "EMFILE": 24, "ENOTTY": 25,
     "EFBIG": 27, "ENOSPC": 28, "ESPIPE": 29, "EROFS": 30, "EMLINK": 31, "EPIPE": 32,
     "EDOM": 33, "ERANGE": 34, "EDEADLK": 35, "ENAMETOOLONG": 36, "ENOSYS": 38,
-    "ENOTEMPTY": 39, "ELOOP": 40, "EOVERFLOW": 75, "EPROTO": 71, "EMSGSIZE": 90,
-    "EIDRM": 43, "ENOTSUP": 95, "EOPNOTSUPP": 95, "ESTALE": 116, "EALREADY": 114, "ETIMEDOUT": 110,
+    "ENOTEMPTY": 39, "ELOOP": 40, "EIDRM": 43, "EOVERFLOW": 75, "EPROTO": 71, "EMSGSIZE": 90,
+    "ENOTSOCK": 88, "EDESTADDRREQ": 89, "EPROTOTYPE": 91, "ENOPROTOOPT": 92, "EPROTONOSUPPORT": 93,
+    "EOPNOTSUPP": 95, "ENOTSUP": 95, "EAFNOSUPPORT": 97, "EADDRINUSE": 98, "EADDRNOTAVAIL": 99,
+    "ENETDOWN": 100, "ENETUNREACH": 101, "ECONNABORTED": 103, "ECONNRESET": 104, "ENOBUFS": 105,
+    "EISCONN": 106, "ENOTCONN": 107, "ETIMEDOUT": 110, "ECONNREFUSED": 111, "EALREADY": 114,
+    "ESTALE": 116,
 }
 
 

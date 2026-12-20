@@ -1,0 +1,14 @@
+library naos.system;
+
+// Listening half of a pathname or abstract Unix-domain socket. Closing the
+// listener endpoint releases the address binding.
+protocol UnixSocketListener @uuid("f1c3d8e5-6b72-4a94-9d13-7e2f8b0a4c36") @revision(1) @features(0) @scope(63) @uapi_name("UNIX_SOCKET_LISTENER") @scope_name("UNIX_SOCKET_LISTENER") {
+    method listen @id(1) @errors(EINVAL) {
+        u32 backlog @id(1);
+    } ->;
+    method accept @id(2) @errors(EAGAIN, EINVAL, ECONNABORTED) {
+        u32 flags @id(1); // O_NONBLOCK
+    } -> {
+        handle<resource, transfer, move> peer_channel @id(1);
+    };
+};

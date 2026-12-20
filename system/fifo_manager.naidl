@@ -1,0 +1,33 @@
+library naos.system;
+
+// FIFO control plane. Names are normalized by fifod and matched to the VFS
+// path name visible to mlibc. Open flags: bit 0 = read, bit 1 = write,
+// bit 2 = nonblocking. Returned endpoints are direct kernel pipe ends.
+protocol FifoManager @uuid("a5e8f1c4-7d92-4b63-9c20-8f3e6a1d5b47") @revision(1) @features(0) @scope(64) @uapi_name("FIFO_MANAGER") @scope_name("FIFO_MANAGER") {
+    method mkfifo @id(1) @max_bytes(512) @errors(EEXIST, EINVAL, EACCES, ENOSPC) {
+        u32 mode @id(1);
+        bytes<256> name @id(2) @inline;
+    } ->;
+    method open @id(2) @max_bytes(512) @errors(ENOENT, ENXIO, EINTR, EINVAL, EACCES, EIO) {
+        u32 flags @id(1);
+        bytes<256> name @id(2) @inline;
+    } -> {
+        // Primary endpoint: read end for read/read-write opens, write end for
+        // write-only opens. write_end is a duplicate of the write end for
+        // O_RDWR and a harmless duplicate of the primary end for
+        // single-direction opens so both resource slots are always present.
+        handle<stream, transfer, move> endpoint @id(1);
+        handle<stream, transfer, move> write_end @id(2);
+    };
+    method unlink @id(3) @max_bytes(512) @errors(ENOENT, EINVAL, EACCES) {
+        bytes<256> name @id(1) @inline;
+    } ->;
+    // Query namespace metadata for a FIFO (used by mlibc stat/open fallback).
+    // flags: bit 0 = connected pipe instance exists.
+    method stat @id(4) @max_bytes(512) @errors(ENOENT, EINVAL) {
+        bytes<256> name @id(1) @inline;
+    } -> {
+        u32 mode @id(1);
+        u32 flags @id(2);
+    };
+};

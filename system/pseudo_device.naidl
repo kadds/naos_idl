@@ -1,0 +1,25 @@
+library naos.system;
+
+// Stateless pseudo devices hosted by vdevd.
+// kind: 1 = Null, 2 = Zero, 3 = Full
+// flags: reserved for future per-device behavior; v1 returns zero.
+protocol PseudoDevice @uuid("6c0e8f13-8f6a-4f0c-9f5a-2d8f2a7b9c59") @revision(1) @features(0) @scope(59) @uapi_name("PSEUDO_DEVICE") @scope_name("PSEUDO_DEVICE") {
+    method describe @id(1) @errors(EIO) -> {
+        u32 kind @id(1);
+        u32 flags @id(2);
+    };
+    // Fallback data plane for native clients or inherited handles that do
+    // not take the mlibc zero-IPC fast path.
+    method read @id(2) @max_bytes(65536) @errors(EINVAL, EIO) {
+        u64 size @id(1);
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(2);
+    } -> {
+        u64 count @id(1);
+    };
+    method write @id(3) @max_bytes(65536) @errors(ENOSPC, EINVAL, EIO) {
+        u64 size @id(1);
+        handle<memory_object, memory_object_read + memory_object_map + transfer, duplicate> buffer @id(2);
+    } -> {
+        u64 count @id(1);
+    };
+};

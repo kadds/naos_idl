@@ -1,0 +1,21 @@
+library naos.system;
+
+// sock_type: 1 = STREAM, 2 = DGRAM, 3 = SEQPACKET
+// addr_kind: 1 = Path, 2 = Abstract
+protocol UnixSocketManager @uuid("e9b2c7d4-5a61-4f83-8c02-6d1e7a9f3b25") @revision(1) @features(0) @scope(62) @uapi_name("UNIX_SOCKET_MANAGER") @scope_name("UNIX_SOCKET_MANAGER") {
+    method bind @id(1) @max_bytes(512) @errors(EADDRINUSE, EINVAL, EACCES, ENOMEM) {
+        u32 sock_type @id(1);
+        u32 addr_kind @id(2);
+        bytes<256> address @id(3) @inline;
+    } -> {
+        handle<unix_socket_listener, transfer, move> listener @id(1);
+    };
+    method connect @id(2) @max_bytes(512) @errors(ECONNREFUSED, ENOENT, EPROTOTYPE, EAGAIN, EINVAL) {
+        u32 sock_type @id(1);
+        u32 addr_kind @id(2);
+        bytes<256> address @id(3) @inline;
+        u32 flags @id(4); // O_NONBLOCK
+    } -> {
+        handle<resource, transfer, move> peer_channel @id(1);
+    };
+};
