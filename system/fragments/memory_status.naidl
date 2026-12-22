@@ -16,6 +16,7 @@ bits SystemStatusFlag @uapi_name("SYSTEM_STATUS_FLAG") {
     HAS_KERNEL_PAGE_ESTIMATE @id(512);
     HAS_PHYSICAL_PAGE_CATEGORIES @id(1024);
     HAS_DMA_PINNED_PAGES @id(2048);
+    HAS_LOAD_AVERAGE @id(4096);
 };
 
 bits ProcessStatusValidity @uapi_name("PROCESS_STATUS_VALIDITY") {
@@ -25,6 +26,7 @@ bits ProcessStatusValidity @uapi_name("PROCESS_STATUS_VALIDITY") {
     HAS_CAPABILITY_COUNT @id(8);
     HAS_CONTEXT_SWITCHES @id(16);
     HAS_IPC_CALLS @id(32);
+    HAS_THREAD_STATE_COUNTS @id(64);
 };
 
 bits ThreadStatusValidity @uapi_name("THREAD_STATUS_VALIDITY") {
@@ -105,6 +107,9 @@ struct ProcessStatus {
     u64 involuntary_context_switches @id(32);
     u64 validity @id(33);
     u64 ipc_calls @id(34);
+    u64 running_threads @id(35);
+    u64 sleeping_threads @id(36);
+    u64 zombie_threads @id(37);
 };
 
 struct ThreadStatus {
@@ -274,4 +279,8 @@ struct SystemStatus {
     // Unique managed physical frames retained by active or quarantined DMA mappings.
     // This is a cross-cutting subset of the exclusive allocation categories.
     u64 dma_unique_pinned_pages @id(60);
+    // Fixed-point EWMA runnable load averages scaled by 1000 (e.g. 1500 == 1.50).
+    u64 load_avg_1m @id(61);
+    u64 load_avg_5m @id(62);
+    u64 load_avg_15m @id(63);
 };

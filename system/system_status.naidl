@@ -7,6 +7,18 @@ struct ProcessHandle {
     handle<process, inspect + process_inspect + transfer, move> process @id(2);
 };
 
+// Fixed-size record written by SystemStatus.read_process_snapshot into a
+// caller-owned MemoryObject for batch process observation.
+struct SystemProcessSnapshotRecord {
+    ProcessStatus status @id(1);
+    array<u8, 64> name @id(2);
+    u64 cpu_affinity_mask @id(3);
+    i64 nice @id(4);
+    u64 primary_wait_reason @id(5);
+    u64 last_cpu_id @id(6);
+    u64 static_priority @id(7);
+};
+
 // Kernel-published, read-only memory/accounting snapshot. The capability is
 // acquired through ServiceDirectory; it is not a PID-based syscall.
 protocol SystemStatus @uuid("79161b22-61e2-4063-be19-757e9d731428") @revision(1) @features(0) @scope(24) @uapi_name("SYSTEM_STATUS") @scope_name("SYSTEM_STATUS") {
@@ -36,5 +48,26 @@ protocol SystemStatus @uuid("79161b22-61e2-4063-be19-757e9d731428") @revision(1)
         u64 sample_sequence @id(3);
         u64 sample_time_ns @id(4);
         u64 clock_domain @id(5);
+    };
+    // Write one ProcessSnapshotRecord per live process into a caller-owned,
+    // writable MemoryObject under a single sample_time_ns. If size is too
+    // small, no records are written and required_bytes reports the full size.
+    method read_process_snapshot @id(4) @rights(system_status_process_list) {
+        u64 size @id(1);
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(2);
+    } -> {
+        u64 count @id(1);
+        u64 required_bytes @id(2);
+        u64 sample_sequence @id(3);
+        u64 sample_time_ns @id(4);
+        u64 clock_domain @id(5);
+    };
+    // Privileged control path for administrative tools (e.g. top k/r/a) to
+    // obtain a Process handle with scheduling/termination rights without
+    // granting those rights to ordinary read-only list_processes callers.
+    method open_process_control @id(5) @rights(system_status_process_control) @errors(ENOENT, EACCES) {
+        u64 pid @id(1);
+    } -> {
+        handle<process, inspect + process_inspect + process_terminate + process_sched_control + process_sched_elevate + transfer, move> process @id(1);
     };
 };

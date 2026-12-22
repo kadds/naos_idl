@@ -184,4 +184,30 @@ protocol Process @uuid("d2f93089-a3e7-4eb4-92de-107693d00a57") @revision(1) @fea
         u64 mapping_generation @id(3);
         u32 effective_sample_hz @id(4);
     };
+    // tid == 0 applies to all current threads of the process and sets the
+    // process default affinity mask for future threads; tid != 0 targets one thread.
+    method set_cpu_affinity @id(21) @rights(process_sched_control)
+            @errors(EINVAL, ENOENT, EACCES) {
+        u64 tid @id(1);
+        u64 cpu_mask @id(2);
+    } -> {
+        u64 effective_mask @id(1);
+    };
+    method get_cpu_affinity @id(22) @rights(process_inspect)
+            @errors(EINVAL, ENOENT) {
+        u64 tid @id(1);
+    } -> {
+        u64 cpu_mask @id(1);
+        u64 online_mask @id(2);
+    };
+    // tid == 0 applies to all CFS threads of the process and updates the
+    // default nice for future threads; tid != 0 targets one thread.
+    // Lowering nice (raising priority) requires process_sched_elevate.
+    method set_nice @id(23) @rights(process_sched_control)
+            @errors(EINVAL, ENOENT, EACCES, EOPNOTSUPP) {
+        u64 tid @id(1);
+        i32 nice @id(2);
+    } -> {
+        i32 effective_nice @id(1);
+    };
 };

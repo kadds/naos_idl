@@ -124,10 +124,15 @@ NAMED_RIGHTS = {
     "process_load_module": {"cpp": "NA_PROCESS_RIGHT_LOAD_MODULE", "rust": None, "bit": 1 << 7},
     "process_profile": {"cpp": "NA_PROCESS_RIGHT_PROFILE", "rust": None, "bit": 1 << 8},
     "process_profile_kernel": {"cpp": "NA_PROCESS_RIGHT_PROFILE_KERNEL", "rust": None, "bit": 1 << 9},
+    "process_sched_control": {"cpp": "NA_PROCESS_RIGHT_SCHED_CONTROL", "rust": None, "bit": 1 << 10},
+    "process_sched_elevate": {"cpp": "NA_PROCESS_RIGHT_SCHED_ELEVATE", "rust": None, "bit": 1 << 11},
     "process_terminate": {"cpp": "NA_PROCESS_RIGHT_TERMINATE", "rust": None, "bit": 1 << 4},
     "system_status_inspect": {"cpp": "NA_SYSTEM_STATUS_RIGHT_INSPECT", "rust": None, "bit": 1 << 27},
     "system_status_process_list": {
         "cpp": "NA_SYSTEM_STATUS_RIGHT_PROCESS_LIST", "rust": None, "bit": 1 << 42,
+    },
+    "system_status_process_control": {
+        "cpp": "NA_SYSTEM_STATUS_RIGHT_PROCESS_CONTROL", "rust": None, "bit": 1 << 44,
     },
     "system_info_inspect": {"cpp": "NA_SYSTEM_INFO_RIGHT_INSPECT", "rust": None, "bit": 1 << 40},
     "system_info_publish": {"cpp": "NA_SYSTEM_INFO_RIGHT_PUBLISH", "rust": None, "bit": 1 << 41},
@@ -182,6 +187,7 @@ UAPI_DEFINED_RIGHTS = frozenset({
     "mount_ticket_control", "mutation_ticket_control",
     "system_status_inspect",
     "system_status_process_list",
+    "system_status_process_control",
     "system_info_inspect",
     "system_info_publish",
     "pci_function_route_interrupt", "pci_function_read_config", "pci_function_grant_driver",
@@ -1715,6 +1721,8 @@ def rust_index_context(sources: Iterable[pathlib.Path]) -> dict[str, Any]:
         seen.add(module)
         modules.append({
             "name": module,
+            "protocol": manifest["protocol"],
+            "uuid": list(bytes.fromhex(manifest["uuid"].replace("-", ""))),
             "file_name": pathlib.Path(f"{module}.rs").name,
             "has_alloc": rust_binding_context(manifest)["has_alloc"],
         })

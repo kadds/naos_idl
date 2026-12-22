@@ -1,5 +1,17 @@
 library naos.system;
 
+struct NetworkDeviceMetrics {
+    u64 rx_packets @id(1);
+    u64 rx_bytes @id(2);
+    u64 rx_drops @id(3);
+    u64 rx_errors @id(4);
+    u64 tx_packets @id(5);
+    u64 tx_bytes @id(6);
+    u64 tx_drops @id(7);
+    u64 tx_errors @id(8);
+    u64 queue_depth @id(9);
+};
+
 // Layer-2 Ethernet frame device. Each call maps the caller's bounded
 // MemoryObject directly; no payload bytes are copied through IPC control frames.
 protocol NetworkDevice @uuid("6d1a4b92-3c8e-4f7a-9b21-e5c0a8d4f317") @revision(1) @features(0) @scope(57) @uapi_name("NETWORK_DEVICE") @scope_name("NETWORK_DEVICE") {
@@ -21,5 +33,9 @@ protocol NetworkDevice @uuid("6d1a4b92-3c8e-4f7a-9b21-e5c0a8d4f317") @revision(1
         handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(3);
     } -> {
         u64 count @id(1);
+    };
+    method get_metrics @id(4) @errors(EIO) {
+    } -> {
+        NetworkDeviceMetrics value @id(1);
     };
 };

@@ -74,6 +74,25 @@ struct ProcessIoMetrics {
     u64 write_bytes @id(3);
 };
 
+// Fixed-size record written by Vfs.list_mounts into a caller MemoryObject.
+struct MountSummary {
+    u64 mount_id @id(1);
+    u64 flags @id(2);
+    u64 backend_generation @id(3);
+    u64 device_id @id(4);
+    u64 path_len @id(5);
+    array<u8, 128> path @id(6);
+    u64 fs_type_len @id(7);
+    array<u8, 32> fs_type @id(8);
+};
+
+// Fixed-size record written by Vfs.read_process_io_snapshot into a caller MemoryObject.
+struct ProcessIoSnapshotEntry {
+    u64 pid @id(1);
+    u64 read_bytes @id(2);
+    u64 write_bytes @id(3);
+};
+
 // Revision 2 removes the pre-issued NamespaceBinding from prepare_mount;
 // r7 workers submit their root NodeKey at commit and receive a binding only
 // after publication.
@@ -124,5 +143,23 @@ protocol Vfs @uuid("94fd4b22-528f-49e7-907e-428ad90aea9e") @revision(1) @feature
         handle<process, process_inspect + transfer, duplicate> child @id(1);
     } -> {
         ProcessIoMetrics value @id(1);
+    };
+    method list_mounts @id(8) @rights(vfs_inspect) @concurrent @errors(EINVAL) {
+        u64 size @id(1);
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(2);
+    } -> {
+        u64 count @id(1);
+        u64 required_bytes @id(2);
+        u64 namespace_generation @id(3);
+    };
+    // Non-destructive read-only snapshot of cumulative read/write bytes across
+    // all active mounts for all tracked live processes.
+    method read_process_io_snapshot @id(9) @rights(vfs_inspect) @errors(EINVAL, EIO) {
+        u64 size @id(1);
+        handle<memory_object, memory_object_write + memory_object_map + transfer, duplicate> buffer @id(2);
+    } -> {
+        u64 count @id(1);
+        u64 required_bytes @id(2);
+        u64 sample_time_ns @id(3);
     };
 };

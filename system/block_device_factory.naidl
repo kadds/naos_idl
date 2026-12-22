@@ -19,6 +19,26 @@ struct BlockMediumInfo {
     u64 features @id(9);
 };
 
+// Cumulative device-wide I/O metrics accessible without acquiring an exclusive LBA lease.
+struct BlockMediumMetrics {
+    u64 media_generation @id(1);
+    u64 read_ops @id(2);
+    u64 read_bytes @id(3);
+    u64 read_time_ns @id(4);
+    u64 write_ops @id(5);
+    u64 write_bytes @id(6);
+    u64 write_time_ns @id(7);
+    u64 discard_ops @id(8);
+    u64 discard_bytes @id(9);
+    u64 discard_time_ns @id(10);
+    u64 flush_ops @id(11);
+    u64 flush_time_ns @id(12);
+    u64 errors @id(13);
+    u64 inflight_requests @id(14);
+    u64 queue_depth @id(15);
+    u64 busy_time_ns @id(16);
+};
+
 protocol BlockDeviceFactory @uuid("d0fd4865-a483-4d6b-a03f-f6c32ea065a1") @revision(1) @features(0) @scope(20) @uapi_name("BLOCK_DEVICE_FACTORY") @scope_name("BLOCK_DEVICE_FACTORY") {
     method get_info @id(1) @rights(block_factory_inspect)
             @errors(EIO, ENODEV) -> {
@@ -38,5 +58,10 @@ protocol BlockDeviceFactory @uuid("d0fd4865-a483-4d6b-a03f-f6c32ea065a1") @revis
         u64 flags @id(3);
     } -> {
         handle<block_device, transfer, move> device @id(1);
+    };
+    // Read-only medium metrics; does not acquire or interfere with active LBA leases.
+    method get_metrics @id(3) @rights(block_factory_inspect)
+            @errors(EIO, ENODEV) -> {
+        BlockMediumMetrics value @id(1);
     };
 };
